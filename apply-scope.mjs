@@ -2,7 +2,6 @@ import { realpathSync } from 'node:fs';
 import { isAbsolute, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getCareerOpsRoot } from './path-resolver.mjs';
-import { chromiumSandboxStatus, withWindowPosition } from './lib/browser-launch.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { pathIsInsideCanonical } from './tracker-utils.mjs';
 
@@ -13,9 +12,7 @@ export class ApplyScopeError extends Error {
   }
 }
 
-const LAUNCH_KEYS = new Set(['headless', 'channel', 'args', 'timeout']);
-const LAUNCH_CHANNELS = new Set(['chrome', 'chromium', 'msedge']);
-const ATTACH_ARG = /remote-debugging|user-data-dir|DevToolsActivePort|devtools/i;
+const LAUNCH_KEYS = new Set(['headless', 'visible', 'purpose', 'profile', 'ttlS', 'timeout']);
 
 function realOrLexical(p) {
   try {
@@ -68,38 +65,42 @@ export function freshLaunchOptions(requested = {}) {
       throw new ApplyScopeError('Apply refused to attach to an existing browser.');
     }
   }
-  if (requested.channel != null && !LAUNCH_CHANNELS.has(requested.channel)) {
-    throw new ApplyScopeError('Apply refused to attach to an existing browser.');
+  if (requested.purpose != null && requested.purpose !== 'public-navigation' && requested.purpose !== 'local-render') {
+    throw new ApplyScopeError('Apply refused invalid Orgo browser purpose.');
   }
-  const args = requested.args ?? [];
-  if (!Array.isArray(args) || args.some((arg) => ATTACH_ARG.test(String(arg)))) {
-    throw new ApplyScopeError('Apply refused to attach to an existing browser.');
+  if (requested.ttlS !== undefined && !(Number.isInteger(requested.ttlS) && requested.ttlS > 0 && requested.ttlS <= 3600)) {
+    throw new ApplyScopeError('Apply refused out-of-range Orgo ttlS (1..3600).');
   }
-  // An application form is a third-party page. Set here rather than accepted as
-  // a key, so no caller can ask for a launch without the sandbox. The channel
-  // names the browser, whose sandbox helper decides it on Linux.
-  const options = { chromiumSandbox: chromiumSandboxStatus({ channel: requested.channel }).enabled };
-  if (requested.headless !== undefined) options.headless = Boolean(requested.headless);
-  if (requested.channel !== undefined) options.channel = requested.channel;
+  if (requested.timeout !== undefined && (typeof requested.timeout !== 'number' || !Number.isFinite(requested.timeout) || requested.timeout < 0)) {
+    throw new ApplyScopeError('Apply refused out-of-range browser launch timeout.');
+  }
+  // Apply forms open on hermes-desktop via Orgo. Local chromium.launch / CDP attach are refused.
+  const options = {
+    purpose: requested.purpose || 'public-navigation',
+    visible: requested.visible !== undefined ? Boolean(requested.visible) : requested.headless === false || requested.headless === undefined,
+    headless: requested.headless !== undefined ? Boolean(requested.headless) : false,
+    profile: typeof requested.profile === 'string' && requested.profile.trim() ? requested.profile.trim() : 'talent',
+  };
+  if (requested.ttlS !== undefined) options.ttlS = requested.ttlS;
   if (requested.timeout !== undefined) options.timeout = requested.timeout;
-  if (args.length) options.args = args.map(String);
   return options;
 }
 
 export const HEADED_APPLY_LAUNCH = freshLaunchOptions({
-  channel: 'chrome',
   headless: false,
-  args: withWindowPosition(['--window-position=-3200,-3200', '--window-size=1280,940']),
+  visible: true,
+  purpose: 'public-navigation',
+  ttlS: 3600,
 });
 
 export const BUNDLED_HEADED_LAUNCH = freshLaunchOptions({
   headless: false,
-  args: withWindowPosition(['--window-position=-3200,-3200', '--window-size=1280,940']),
+  visible: true,
+  purpose: 'public-navigation',
 });
 
 export function defaultLaunchOptions() {
-  const args = withWindowPosition();
-  return freshLaunchOptions(args.length ? { headless: false, args } : { headless: false });
+  return freshLaunchOptions({ headless: false, visible: true, purpose: 'public-navigation' });
 }
 
 export function locateApplyReport(dataRoot, ref, io) {

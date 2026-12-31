@@ -59,7 +59,7 @@ import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
 import { exitIfEveryTargetFailed } from './lib/scan-exit.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
-import { browserLaunchOptions } from './lib/browser-launch.mjs';
+import { launchCareerOpsBrowser } from './lib/browser-launch.mjs';
 import { BOT_CHALLENGE_PATTERNS } from './liveness-core.mjs';
 
 // ── Constants ────────────────────────────────────────────────────────
@@ -557,10 +557,12 @@ export async function main({ argv = [] } = {}) {
   let searchesAttempted = 0;
   let searchesRead = 0;
 
-  const browser = await chromium.launch(browserLaunchOptions(
-    { headless: true },
-    { projectRoot: SCAN_DATA_ROOT, processEnv: BROWSER_PROCESS_ENV },
-  ));
+  const browser = await launchCareerOpsBrowser({
+    headless: true,
+    purpose: 'public-navigation',
+    projectRoot: SCAN_DATA_ROOT,
+    processEnv: BROWSER_PROCESS_ENV,
+  });
   // Context and page are created inside the try, so a setup that fails still
   // reaches the finally that closes the browser: the runner sets
   // process.exitCode rather than calling process.exit(), and an open browser

@@ -113,7 +113,7 @@ const LOW_FIT_SCORE = 4.0;
 // exported here so existing importers of extractSkills keep working unchanged.
 import { extractSkills } from './skill-extract.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { browserLaunchOptions } from './lib/browser-launch.mjs';
+import { launchCareerOpsBrowser} from './lib/browser-launch.mjs';
 import { rejectPrivateOrInvalid, validateUrlSecurity as validateResolvedAddresses } from './liveness-browser.mjs';
 export { extractSkills };
 
@@ -889,8 +889,7 @@ if (isMain) {
         let browser;
         try {
           const secureUrl = await validateUrlSecurity(inputSource);
-          const { chromium } = await import('./lib/hardened-chromium.mjs');
-          browser = await chromium.launch(browserLaunchOptions({ headless: true }));
+          browser = await launchCareerOpsBrowser({ headless: true, purpose: 'public-navigation' });
           const page = await browser.newPage();
 
           await page.route('**/*', async (route) => {

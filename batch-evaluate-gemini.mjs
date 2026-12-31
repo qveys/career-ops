@@ -30,7 +30,8 @@ import { parseOutputLanguage } from './profile-language.mjs';
 import {
   normalizedTrackerScore, parseScoreSummary, slugifyCompany, tsvSafe,
 } from './lib/tracker-addition.mjs';
-import { browserLaunchOptions, snapshotBrowserProcessEnv } from './lib/browser-launch.mjs';
+import { snapshotBrowserProcessEnv, launchCareerOpsBrowser } from './lib/browser-launch.mjs';
+import { ORGO_LONG_SESSION_TTL_S, isBrowserDisconnected, isBrowserUsable, closeBrowserQuietly, createReconnectableBrowser } from './lib/browser-recovery.mjs';
 const execFileAsync = promisify(execFile);
 const BROWSER_PROCESS_ENV = snapshotBrowserProcessEnv();
 try {
@@ -404,7 +405,7 @@ async function scrapeUrl(browser, url) {
     });
     return text.trim();
   } finally {
-    await page.close();
+    await page.close().catch(() => {});
   }
 }
 
@@ -450,9 +451,15 @@ export async function evaluateWithRetry(jdText, retries = 5, generate = (parts) 
 async function verifyPostingLiveness(browser, url) {
   const page = await browser.newPage(LIVENESS_CONTEXT_OPTIONS);
   try {
-    return await checkUrlLiveness(page, url);
+    const verdict = await checkUrlLiveness(page, url);
+    if (!isBrowserUsable(browser)) {
+      const dropped = new Error('browser disconnected during the liveness check');
+      dropped.code = 'browser_disconnected';
+      throw dropped;
+    }
+    return verdict;
   } finally {
-    await page.close();
+    await page.close().catch(() => {});
   }
 }
 
@@ -485,7 +492,8 @@ export async function processOffer(browser, line, idx, _evaluate = evaluateWithR
     let jdText;
     try {
       jdText = await scrapeUrl(browser, url);
-    } catch {
+    } catch (err) {
+      if (isBrowserDisconnected(browser, err)) throw err;
       return await resolveDeadPosting();
     }
     if (!jdText || jdText.length < 100) {
@@ -571,6 +579,7 @@ ${withJdArchiveSection(evaluationText.replace(/---SCORE_SUMMARY---[\s\S]*?---END
     return { line: newLine, processed: true };
 
   } catch (err) {
+    if (isBrowserDisconnected(browser, err)) throw err;
     console.error(`❌ Failed processing ${url}: ${err.message}`);
     return { line, processed: false }; // Leave unchecked
   }
@@ -636,16 +645,54 @@ async function main() {
     return;
   }
   console.log(`Found ${pendingIndices.length} pending offers.`);
-  const browser = await chromium.launch(browserLaunchOptions(
-    { headless: true },
-    { projectRoot: DATA_ROOT, processEnv: BROWSER_PROCESS_ENV },
-  ));
-  
-  const results = await processPipelineBatch(pendingIndices, CONCURRENCY, (lineIdx, runIdx) => {
-    return processOffer(browser, pipelineLines[lineIdx], runIdx);
-  });
+  const browsers = createReconnectableBrowser(() => launchCareerOpsBrowser({
+    headless: true,
+    visible: false,
+    purpose: 'public-navigation',
+    projectRoot: DATA_ROOT,
+    processEnv: BROWSER_PROCESS_ENV,
+    ttlS: ORGO_LONG_SESSION_TTL_S,
+  }));
+  await browsers.ensure();
 
-  await browser.close();
+  let results;
+  try {
+    results = await processPipelineBatch(pendingIndices, CONCURRENCY, async (lineIdx, runIdx) => {
+      let reconnectAttempts = 0;
+      while (true) {
+        let browser;
+        try {
+          browser = await browsers.ensure();
+        } catch (err) {
+          console.error(`⚠️ Browser unavailable for ${pipelineLines[lineIdx]}: ${err.message.split('\n')[0]}`);
+          return { line: pipelineLines[lineIdx], processed: false };
+        }
+        try {
+          const res = await processOffer(browser, pipelineLines[lineIdx], runIdx);
+          const lost = !isBrowserUsable(browser);
+          if (lost) browsers.invalidate(browser);
+          if (lost && !res.processed && reconnectAttempts < 1) {
+            reconnectAttempts++;
+            continue;
+          }
+          return res;
+        } catch (err) {
+          if (isBrowserDisconnected(browser, err)) {
+            browsers.invalidate(browser);
+            if (reconnectAttempts < 1) {
+              reconnectAttempts++;
+              continue;
+            }
+            console.error(`⚠️ Unverified (browser disconnected): ${pipelineLines[lineIdx]}`);
+            return { line: pipelineLines[lineIdx], processed: false };
+          }
+          throw err;
+        }
+      }
+    });
+  } finally {
+    await browsers.close();
+  }
   console.log(formatBreakdown(usageTracker, modelName, 'gemini'));
 
   // Rewrite pipeline.md inline

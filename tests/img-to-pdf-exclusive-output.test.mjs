@@ -11,6 +11,12 @@ const root = mkdtempSync(join(tmpdir(), 'image-pdf-exclusive-'));
 const input = join(root, 'input.png');
 const preload = join(root, 'browser.cjs');
 writeFileSync(input, 'synthetic image; decoded by the browser stand-in');
+const fakeOrgo = join(root, 'fake-orgo-browser.mjs');
+writeFileSync(fakeOrgo, `
+import { createRequire } from 'node:module';
+const { chromium: pw } = createRequire(${JSON.stringify(cli)})('playwright');
+export async function launchOrgoBrowser() { return pw.launch(); }
+`);
 writeFileSync(preload, `
   const { createRequire } = require('node:module');
   const { writeFileSync, existsSync } = require('node:fs');
@@ -45,7 +51,7 @@ function run(id, output, { force = false, race = false } = {}) {
   return new Promise(resolve => {
     execFile(process.execPath, ['--require', preload, cli, input, output, ...(force ? ['--force'] : [])], {
       encoding: 'utf8', timeout: 15_000,
-      env: { ...process.env, IMAGE_TEST_ROOT: root, IMAGE_TEST_ID: id, IMAGE_TEST_RACE: race ? '1' : '' },
+      env: { ...process.env, ORGO_BROWSER_MODULE: fakeOrgo, IMAGE_TEST_ROOT: root, IMAGE_TEST_ID: id, IMAGE_TEST_RACE: race ? '1' : '' },
     }, (error, stdout, stderr) => resolve({ id, status: error ? error.code : 0, stdout, stderr }));
   });
 }

@@ -30,24 +30,26 @@ console.log('\nlib/browser-launch.mjs — browser executable resolution');
 // generate-pdf keeps its existing launchChromium export, but its executable
 // choice must come from the shared resolver rather than a second env-only path.
 const generatePdfSource = readFileSync(new URL('../generate-pdf.mjs', import.meta.url), 'utf8');
-if (/import\s*\{[^}]*\bbrowserLaunchOptions\b[^}]*\}\s*from\s*['"]\.\/lib\/browser-launch\.mjs['"]/.test(generatePdfSource)
+if (/import\s*\{[^}]*\blaunchCareerOpsBrowser\b[^}]*\}\s*from\s*['"]\.\/lib\/browser-launch\.mjs['"]/.test(generatePdfSource)
     && /export\s+async\s+function\s+launchChromium\b/.test(generatePdfSource)
     && /const\s*\{\s*projectRoot\s*,\s*\.\.\.launchOptions\s*\}\s*=\s*options/.test(generatePdfSource)
-    && /chromium\.launch\(browserLaunchOptions\(launchOptions,\s*\{\s*projectRoot,\s*localContentOnly:\s*true\s*\}\)\)/.test(generatePdfSource)
+    && /launchCareerOpsBrowser\(\{[\s\S]*?purpose:\s*'local-render'[\s\S]*?\}\)/.test(generatePdfSource)
     && /projectRoot:\s*opts\.workspaceRoot\s*\|\|\s*getCareerOpsRoot\(\)/.test(generatePdfSource)) {
-  pass('generate-pdf delegates launch options and defaults browser settings to the data root');
+  pass('generate-pdf launches Orgo local-render via shared launchCareerOpsBrowser');
 } else {
-  fail('generate-pdf launchChromium is not backed by the data-root-aware shared browser resolver');
+  fail('generate-pdf launchChromium is not backed by Orgo launchCareerOpsBrowser');
 }
 
 const scanSource = readFileSync(new URL('../scan.mjs', import.meta.url), 'utf8');
 if (/export\s+const\s+DATA_ROOT\s*=\s*getCareerOpsRoot\(\)/.test(scanSource)
     && /export\s+const\s+BROWSER_PROCESS_ENV\s*=\s*snapshotBrowserProcessEnv\(\)/.test(scanSource)
-    && /browserLaunchOptions\([\s\S]*?\{\s*projectRoot:\s*DATA_ROOT,\s*processEnv:\s*BROWSER_PROCESS_ENV\s*\}/.test(scanSource)
-    && /createHeadedPageProvider\(chromium,\s*\{\s*projectRoot:\s*DATA_ROOT,\s*processEnv:\s*BROWSER_PROCESS_ENV,?\s*\}/.test(scanSource)) {
-  pass('scan verification preserves browser setting origin for headless and headed launches');
+    && /launchBrowser\s*=\s*launchCareerOpsBrowser/.test(scanSource)
+    && /const\s+launchHeadless\s*=\s*\(\)\s*=>\s*launchBrowser\(\{[\s\S]*?projectRoot:\s*DATA_ROOT,[\s\S]*?processEnv:\s*BROWSER_PROCESS_ENV/.test(scanSource)
+    && /const\s+launchHeaded\s*=\s*\([^)]*\)\s*=>\s*launchBrowser\(\{[\s\S]*?projectRoot:\s*DATA_ROOT,[\s\S]*?processEnv:\s*BROWSER_PROCESS_ENV/.test(scanSource)
+    && /createHeadedPageProvider\(null,\s*\{\s*projectRoot:\s*DATA_ROOT,\s*processEnv:\s*BROWSER_PROCESS_ENV,\s*launchBrowser:\s*launchHeaded,?\s*\}/.test(scanSource)) {
+  pass('scan verification preserves browser setting origin for Orgo headless and headed launches');
 } else {
-  fail('scan verification does not preserve browser setting origin for every launch');
+  fail('scan verification does not preserve browser setting origin for every Orgo launch');
 }
 
 for (const [file, label] of [
@@ -57,18 +59,18 @@ for (const [file, label] of [
 ]) {
   const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
   if (/import\s*\{[\s\S]*?BROWSER_PROCESS_ENV[\s\S]*?DATA_ROOT\s+as\s+SCAN_DATA_ROOT[\s\S]*?\}\s*from\s*['"]\.\/scan\.mjs['"]/.test(source)
-      && /browserLaunchOptions\(\s*\{\s*headless:\s*true\s*\},\s*\{\s*projectRoot:\s*SCAN_DATA_ROOT,\s*processEnv:\s*BROWSER_PROCESS_ENV\s*\}/.test(source)) {
-    pass(`${label} preserves shell-vs-data-root browser setting origin`);
+      && /launchCareerOpsBrowser\(\{[\s\S]*?projectRoot:\s*SCAN_DATA_ROOT,[\s\S]*?processEnv:\s*BROWSER_PROCESS_ENV/.test(source)) {
+    pass(`${label} preserves shell-vs-data-root browser setting origin via Orgo`);
   } else {
-    fail(`${label} does not pass scan's original browser setting context`);
+    fail(`${label} does not pass scan's original browser setting context to Orgo`);
   }
 }
 
 const doctorSource = readFileSync(new URL('../doctor.mjs', import.meta.url), 'utf8');
 if (/const\s+browserProcessEnv\s*=\s*snapshotBrowserProcessEnv\(\);[\s\S]*?resolveActiveCli\(\)/.test(doctorSource)
     && /resolveBrowserExecutable\(\{\s*projectRoot,\s*processEnv:\s*browserProcessEnv\s*\}\)/.test(doctorSource)
-    && /browserLaunchOptions\([\s\S]*?\{\s*projectRoot,\s*processEnv:\s*browserProcessEnv\s*\}/.test(doctorSource)) {
-  pass('doctor snapshots browser settings before loading the data-root .env');
+    && /launchCareerOpsBrowser\(\{[\s\S]*?processEnv:\s*browserProcessEnv/.test(doctorSource)) {
+  pass('doctor snapshots browser settings before loading the data-root .env and launches Orgo');
 } else {
   fail('doctor loses browser setting origin after loading the data-root .env');
 }
@@ -87,7 +89,7 @@ if (/sharedPdfSocketPath\([\s\S]*?workspaceRoot\s*=\s*getCareerOpsRoot\(\),[\s\S
 
 const openrouterSource = readFileSync(new URL('../openrouter-runner.mjs', import.meta.url), 'utf8');
 if (/import\s*\{[\s\S]*?BROWSER_PROCESS_ENV[\s\S]*?\}\s*from\s*['"]\.\/scan\.mjs['"]/.test(openrouterSource)
-    && /browserLaunchOptions\(\s*\{\s*headless:\s*true\s*\},\s*\{\s*projectRoot:\s*DATA_ROOT,\s*processEnv:\s*BROWSER_PROCESS_ENV\s*\}/.test(openrouterSource)) {
+    && /launchCareerOpsBrowser\(\{[\s\S]*?projectRoot:\s*DATA_ROOT,[\s\S]*?processEnv:\s*BROWSER_PROCESS_ENV/.test(openrouterSource)) {
   pass('OpenRouter preserves shell-vs-data-root browser setting origin');
 } else {
   fail('OpenRouter does not pass the pre-dotenv browser environment snapshot');
@@ -95,7 +97,7 @@ if (/import\s*\{[\s\S]*?BROWSER_PROCESS_ENV[\s\S]*?\}\s*from\s*['"]\.\/scan\.mjs
 
 const batchGeminiSource = readFileSync(new URL('../batch-evaluate-gemini.mjs', import.meta.url), 'utf8');
 if (/const\s+BROWSER_PROCESS_ENV\s*=\s*snapshotBrowserProcessEnv\(\);[\s\S]*?await\s+import\(['"]dotenv['"]\)/.test(batchGeminiSource)
-    && /browserLaunchOptions\(\s*\{\s*headless:\s*true\s*\},\s*\{\s*projectRoot:\s*DATA_ROOT,\s*processEnv:\s*BROWSER_PROCESS_ENV\s*\}/.test(batchGeminiSource)) {
+    && /launchCareerOpsBrowser\(\{[\s\S]*?projectRoot:\s*DATA_ROOT,[\s\S]*?processEnv:\s*BROWSER_PROCESS_ENV/.test(batchGeminiSource)) {
   pass('Gemini batch preserves shell-vs-data-root browser setting origin');
 } else {
   fail('Gemini batch does not preserve browser settings before loading dotenv');

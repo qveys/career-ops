@@ -62,7 +62,7 @@ try {
 // from the very check that exists to report missing dependencies. Loading them
 // dynamically lets that failure be caught and reported with the fix.
 let loadYaml, dotenv, AGENT_CLIS, validateProfile, EXAMPLE_PATH;
-let resolveExtractorMode, auditUserTemplates, browserLaunchOptions, resolveBrowserExecutable, snapshotBrowserProcessEnv, checkRemotePageBrowser;
+let resolveExtractorMode, auditUserTemplates, browserLaunchOptions, launchCareerOpsBrowser, resolveBrowserExecutable, snapshotBrowserProcessEnv, checkRemotePageBrowser;
 try {
   [
     { loadYaml },
@@ -71,7 +71,7 @@ try {
     { validateProfile, EXAMPLE_PATH },
     { resolveExtractorMode },
     { auditUserTemplates },
-    { browserLaunchOptions, resolveBrowserExecutable, snapshotBrowserProcessEnv },
+    { browserLaunchOptions, launchCareerOpsBrowser, resolveBrowserExecutable, snapshotBrowserProcessEnv },
     { checkRemotePageBrowser },
   ] = await Promise.all([
     import('./lib/yaml-document.mjs'),
@@ -527,10 +527,13 @@ async function checkPlaywright(browserProcessEnv) {
   // which can succeed on the system Chrome with this one missing.
   const override = resolveBrowserExecutable({ projectRoot, processEnv: browserProcessEnv });
   try {
-    browser = await chromium.launch(browserLaunchOptions(
-      { headless: true },
-      { projectRoot, processEnv: browserProcessEnv, localContentOnly: true },
-    ));
+    browser = await launchCareerOpsBrowser({
+      headless: true,
+      purpose: 'local-render',
+      localContentOnly: true,
+      projectRoot,
+      processEnv: browserProcessEnv,
+    });
     return {
       pass: true,
       label: override

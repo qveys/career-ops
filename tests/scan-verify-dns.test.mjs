@@ -26,7 +26,7 @@ const byHost = (host) => offers.find((offer) => offer.company === host);
 const hosts = (list) => list.map((offer) => offer.company);
 const body = 'Build reliable services with our platform engineering team. '.repeat(12);
 
-const chromium = {
+const launchBrowserDouble = {
   async launch() {
     const main = {};
     let guard = null;
@@ -63,7 +63,7 @@ await test('a posting whose own host has no usable address is kept; a private an
   try {
     const result = await verifyOffers(offers, {}, {
       checkApi: async () => null,
-      loadPlaywright: async () => ({ chromium }),
+      launchBrowser: () => launchBrowserDouble.launch(),
     });
 
     assert.deepEqual(hosts(result.verified), ['outage.example', 'filtered.example', 'live.example']);

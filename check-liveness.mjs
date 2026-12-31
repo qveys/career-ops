@@ -43,7 +43,8 @@ import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { execFileSync } from 'child_process';
 import { createHash } from 'crypto';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
-import { browserLaunchOptions } from './lib/browser-launch.mjs';
+import { launchCareerOpsBrowser } from './lib/browser-launch.mjs';
+import { ORGO_LONG_SESSION_TTL_S, isBrowserDisconnected, isBrowserUsable, closeBrowserQuietly } from './lib/browser-recovery.mjs';
 import { playwrightInstallHint } from './lib/playwright-install-hint.mjs';
 
 const USAGE = `Usage:
@@ -379,16 +380,34 @@ async function main() {
   // Lazy browser: the API rung resolves ATS postings with no browser at all, so we
   // only launch Playwright if a URL actually needs the fallback.
   let browser = null, page = null, headed = null;
+  async function resetBrowser() {
+    const oldHeaded = headed;
+    headed = null;
+    try {
+      if (oldHeaded) await oldHeaded.close();
+    } catch {
+      /* already disconnected */
+    }
+    const oldBrowser = browser;
+    browser = null;
+    page = null;
+    await closeBrowserQuietly(oldBrowser);
+  }
   async function ensureBrowser() {
-    if (browser) return;
-    const { chromium } = await import('./lib/hardened-chromium.mjs');
-    const launched = await chromium.launch(browserLaunchOptions({ headless: true }));
+    if (browser && isBrowserUsable(browser)) return;
+    await resetBrowser();
+    const launched = await launchCareerOpsBrowser({
+      headless: true,
+      visible: false,
+      purpose: 'public-navigation',
+      ttlS: ORGO_LONG_SESSION_TTL_S,
+    });
     try {
       page = await newLivenessPage(launched);
-      headed = noFallback ? null : createHeadedPageProvider(chromium);
+      headed = noFallback ? null : createHeadedPageProvider(null);
     } catch (err) {
       // Never leave a launched process behind when setup fails half way.
-      await launched.close().catch(() => {});
+      await closeBrowserQuietly(launched);
       throw err;
     }
     browser = launched;
@@ -421,22 +440,47 @@ async function main() {
       // the browser. Report the URLs that needed it as uncertain with the
       // install hint and keep going; the exit code still reflects that they
       // were not confirmed.
-      try {
-        await ensureBrowser();
-        const wait = spacer.waitBefore(url);
-        if (wait) await sleep(wait);
-        const getHeadedPage = headed ? () => headed.get() : undefined;
+      let reconnectAttempts = 0;
+      while (true) {
         try {
-          ({ result, reason, code } = await checkUrlLivenessWithFallback(page, url, { getHeadedPage, robotsGate: robotsAllows }));
-        } finally {
-          // A failed visit counts too: that is when a WAF is most likely involved.
-          spacer.visited(url);
+          await ensureBrowser();
+          const wait = spacer.waitBefore(url);
+          if (wait) await sleep(wait);
+          const getHeadedPage = headed ? () => headed.get() : undefined;
+          try {
+            ({ result, reason, code } = await checkUrlLivenessWithFallback(page, url, { getHeadedPage, robotsGate: robotsAllows }));
+          } finally {
+            // A failed visit counts too: that is when a WAF is most likely involved.
+            spacer.visited(url);
+          }
+          const lostMidCheck = !isBrowserUsable(browser)
+            || (result === 'uncertain' && isBrowserDisconnected(null, reason || ''));
+          if (lostMidCheck) {
+            const dropped = new Error('browser disconnected during the liveness check');
+            dropped.code = 'browser_disconnected';
+            throw dropped;
+          }
+          break;
+        } catch (err) {
+          if (browser && isBrowserDisconnected(browser, err)) {
+            await resetBrowser();
+            if (reconnectAttempts < 1) {
+              reconnectAttempts++;
+              continue;
+            }
+            result = 'uncertain';
+            code = 'browser_disconnected';
+            reason = 'browser disconnected; the posting was not verified, re-run to check it again';
+            break;
+          }
+          result = 'uncertain';
+          code = 'browser_unavailable';
+          const fix = err?.code === 'ERR_MODULE_NOT_FOUND'
+            ? 'run `npm install`'
+            : (err?.code ? 'start the Orgo desktop and re-run' : playwrightInstallHint());
+          reason = `browser unavailable (${String(err?.message ?? err).split('\n')[0]}); ${fix}, and re-run`;
+          break;
         }
-      } catch (err) {
-        result = 'uncertain';
-        code = 'browser_unavailable';
-        const fix = err?.code === 'ERR_MODULE_NOT_FOUND' ? 'run `npm install`' : playwrightInstallHint();
-        reason = `browser unavailable (${String(err?.message ?? err).split('\n')[0]}); ${fix}, and re-run`;
       }
     }
 
@@ -449,8 +493,7 @@ async function main() {
     verdicts.push({ url, result, code, checkedAt: localStamp() });
   }
 
-  if (headed) await headed.close();
-  if (browser) await browser.close();
+  await resetBrowser();
 
   console.log(`\nResults: ${active} active  ${expired} expired  ${uncertain} uncertain  (${viaApi} via API, no browser)`);
   const quietBlocks = takeSuppressedBlockCount();

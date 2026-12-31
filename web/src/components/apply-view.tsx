@@ -87,6 +87,26 @@ export function ApplyView() {
               <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-500" />
               <div className="min-w-0">
                 <p className="text-sm text-amber-800 dark:text-amber-300">{a.error}</p>
+                {a.busySessions.length > 0 && (
+                  <div className="mt-3 space-y-2">
+                    <p className="text-xs text-muted">{t("Applications still open in the Orgo browser:")}</p>
+                    {a.busySessions.map((s) => (
+                      <div key={s.id} className="flex items-center justify-between gap-3 rounded-lg border border-border bg-surface/70 px-3 py-2">
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-medium text-foreground">{s.title || t("Application")}</div>
+                          <div className="truncate text-[11px] text-faint">{s.url}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void a.closeBusySession(s.id)}
+                          className="shrink-0 rounded-md border border-border px-2.5 py-1 text-xs font-medium text-muted transition-colors hover:border-brand/40 hover:text-brand-text"
+                        >
+                          {t("Close")}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
                   {a.url && /^https?:\/\//.test(a.url) && (
                     <a href={a.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-brand-text hover:underline">
@@ -151,6 +171,8 @@ export function ApplyView() {
           <AlertTriangle className="mt-0.5 size-4 shrink-0" /> {a.error}
         </p>
       )}
+
+      {!busy && <SessionExpiryWarning expiresAt={a.expiresAt} />}
 
       {!busy && (
         <div className="co-rise">
@@ -709,5 +731,27 @@ function FieldRow({
         <input {...controlProps} type={["email", "tel", "url", "number", "date"].includes(f.type) ? f.type : "text"} maxLength={f.maxLength} value={value} onChange={(e) => onChange(e.target.value)} placeholder={needs ? t("You fill this one.") : "…"} className={base} />
       )}
     </div>
+  );
+}
+
+function SessionExpiryWarning({ expiresAt }: { expiresAt: number | null }) {
+  const t = useT();
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (expiresAt == null) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, [expiresAt]);
+  if (expiresAt == null) return null;
+  const left = expiresAt - now;
+  if (left > 5 * 60_000) return null;
+  const message = left > 0
+    ? t("This application session closes in {min} min — finish or reopen the form before then.", { min: Math.max(1, Math.ceil(left / 60_000)) })
+    : t("This application session has expired. Open the form again.");
+  return (
+    <p className="co-rise mb-3 flex items-start gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-800 backdrop-blur-sm dark:text-amber-400">
+      <AlertTriangle className="mt-0.5 size-4 shrink-0" /> {message}
+    </p>
   );
 }

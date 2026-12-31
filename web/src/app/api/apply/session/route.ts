@@ -1,4 +1,4 @@
-import { openSession } from "@/lib/apply/session";
+import { listOpenSessions, openSession } from "@/lib/apply/session";
 import { resolveSessionCv } from "@/lib/apply/cv";
 import { cliSubstitutionNotice, resolveCliOrFallback } from "@/lib/clis";
 import { blockedApplyUrlResponse, isUnsafeApplyUrlError, APPLY_URL_BLOCKED_MESSAGE } from "@/lib/apply/url-guard.mjs";
@@ -45,6 +45,11 @@ export async function POST(req: Request) {
     if (isUnsafeApplyUrlError(e)) {
       return Response.json({ error: APPLY_URL_BLOCKED_MESSAGE }, { status: 400 });
     }
-    return Response.json({ error: e instanceof Error ? e.message.slice(0, 200) : "could not open the form" }, { status: 500 });
+    const code = (e as { code?: unknown })?.code;
+    const message = e instanceof Error ? e.message.slice(0, 200) : "could not open the form";
+    if (code === "session_busy") {
+      return Response.json({ error: message, code: "session_busy", openSessions: listOpenSessions() }, { status: 409 });
+    }
+    return Response.json({ error: message }, { status: 500 });
   }
 }

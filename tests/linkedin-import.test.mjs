@@ -1,3 +1,4 @@
+process.env.CAREER_OPS_DOCTOR_SKIP_BROWSER = '1';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

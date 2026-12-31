@@ -1,3 +1,4 @@
+process.env.CAREER_OPS_DOCTOR_SKIP_BROWSER = '1';
 // tests/claude-plugin-install.test.mjs — career-ops installed as a Claude Code
 // plugin runs from a copy under ~/.claude/plugins/cache/ that Claude Code
 // replaces on every update. Before this, the data root fell back to that copy,

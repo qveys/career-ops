@@ -18,7 +18,7 @@ const painterSource = String.raw`
   const browser = {
     async close() {},
     async newPage() {
-      return { async goto() {}, async evaluate() {}, async pdf() { return pdf; }, async close() {} };
+      return { async goto() {}, async setContent() {}, async evaluate() {}, async pdf() { return pdf; }, async close() {} };
     },
   };
   const server = await startPdfServer({

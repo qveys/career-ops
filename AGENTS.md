@@ -211,7 +211,8 @@ language:
 Apply reads and searches only this checkout, plus the data root when `CAREER_OPS_ROOT` or `CAREER_OPS_DATA_DIR` is set. Run `node apply-scope.mjs root` and use only the directories it prints.
 
 - Do not search `$HOME`. Do not grep or open another career-ops install.
-- Open forms in a Playwright browser this project launches. Run `node apply-scope.mjs launch-options` and pass that object to `chromium.launch`. Do not call `chromium.connect` or `connectOverCDP`. Do not read `DevToolsActivePort`. Do not pass a remote-debugging port or a Chrome user-data directory.
+- Open forms in a Playwright browser this project launches on hermes-desktop via Orgo. Run `node apply-scope.mjs launch-options`, then `import { launchCareerOpsBrowser } from './lib/browser-launch.mjs'` and pass that object to `launchCareerOpsBrowser(...)`. Do not call `chromium.launch`, `chromium.connect` or `connectOverCDP`. Do not read `DevToolsActivePort`. Do not pass a remote-debugging port or a Chrome user-data directory. No local Chrome fallback.
+  The apply page context keeps its route-level URL guard (`installApplyEgressGuard`). The local egress proxy is not wired into the apply launch: it listens in the agent container and Orgo Chrome on hermes-desktop cannot reach it; the Orgo desktop firewall blocks private networks for that browser. Do not reconnect it.
 - If Playwright is unavailable, ask the candidate to paste the questions or share a screenshot.
 - Ethical Use holds: stop before Submit, Send, or Apply, and wait for the candidate to confirm they submitted the form.
 

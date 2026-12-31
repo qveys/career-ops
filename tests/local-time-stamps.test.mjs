@@ -142,7 +142,7 @@ const { renderHtmlToPdf } = await import(${href('generate-pdf.mjs')});
 const pdf = Buffer.from('%PDF-1.7\\n1 0 obj\\n<< /Type /Catalog /Pages 2 0 R >>\\nendobj\\n'
   + '2 0 obj\\n<< /Type /Pages /Count 1 >>\\nendobj\\n%%EOF');
 const launchBrowser = async () => ({
-  async newPage() { return { async goto() {}, async evaluate() {}, async pdf() { return pdf; } }; },
+  async newPage() { return { async goto() {}, async setContent() {}, async evaluate() {}, async pdf() { return pdf; } }; },
   async close() {},
 });
 await renderHtmlToPdf('<!doctype html><html><body>cv</body></html>', ${JSON.stringify(join(dir, 'output', 'cv.pdf'))}, {

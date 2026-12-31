@@ -10,7 +10,8 @@ import { BROWSER_LIKE_USER_AGENT } from './user-agent.mjs';
 import { isIP } from 'node:net';
 import { isSinkholeAddress, isBlockedAddress } from './providers/_ip-guard.mjs';
 import { isPrivateUseName } from './lib/egress-proxy.mjs';
-import { browserLaunchOptions, withWindowPosition } from './lib/browser-launch.mjs';
+import { withWindowPosition, launchCareerOpsBrowser } from './lib/browser-launch.mjs';
+import { ORGO_LONG_SESSION_TTL_S } from './lib/browser-recovery.mjs';
 
 const NAVIGATE_TIMEOUT_MS = 15_000;
 // Single-page-app ATS render the posting after domcontentloaded, so the page
@@ -840,8 +841,19 @@ export function createHeadedPageProvider(chromium, browserContext = {}) {
       if (page) return page;
       if (launchFailed) return null;
       try {
-        const args = withWindowPosition();
-        browser = await chromium.launch(browserLaunchOptions(args.length ? { headless: false, args } : { headless: false }, browserContext));
+        // Orgo owns window placement on hermes-desktop; local --window-position is ignored.
+        void withWindowPosition;
+        if (typeof browserContext.launchBrowser === 'function') {
+          browser = await browserContext.launchBrowser({ headless: false, visible: true, purpose: 'public-navigation', ttlS: ORGO_LONG_SESSION_TTL_S });
+        } else {
+          browser = await launchCareerOpsBrowser({
+            headless: false,
+            visible: true,
+            purpose: 'public-navigation',
+            ttlS: ORGO_LONG_SESSION_TTL_S,
+            ...browserContext,
+          });
+        }
         const context = await browser.newContext(LIVENESS_CONTEXT_OPTIONS);
         page = await context.newPage();
         return page;

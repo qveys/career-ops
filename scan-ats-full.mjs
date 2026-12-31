@@ -98,7 +98,8 @@ import { KNOWN_ATS_VENDORS } from './ats-vendor.mjs';
 import { loadHistoryAtsSeeds } from './history-ats-seeds.mjs';
 import { classifyUnknownHostSeeds, makeHeadProbe } from './branded-successfactors.mjs';
 import { loadProviders } from './providers/_registry.mjs';
-import { browserLaunchOptions } from './lib/browser-launch.mjs';
+import { launchCareerOpsBrowser } from './lib/browser-launch.mjs';
+import { ORGO_LONG_SESSION_TTL_S, isBrowserDisconnected, isBrowserUsable, closeBrowserQuietly } from './lib/browser-recovery.mjs';
 import { playwrightInstallHint } from './lib/playwright-install-hint.mjs';
 
 // ── Config ──────────────────────────────────────────────────────────
@@ -1820,33 +1821,69 @@ export async function parallelEach(items, limit, fn, onItemDone = null, shouldSt
 // ── Liveness verification (reuses liveness-browser.mjs) ────────────
 
 async function filterLive(offers) {
-  let chromium, checkUrlLiveness, newLivenessPage;
+  let checkUrlLiveness, newLivenessPage;
   try {
-    ({ chromium } = await import('./lib/hardened-chromium.mjs'));
     ({ checkUrlLiveness, newLivenessPage } = await import('./liveness-browser.mjs'));
   } catch (err) {
     throw new Error(
-      `--liveness requires Playwright with Chromium (${playwrightInstallHint()}): ${err.message}`,
+      `--liveness requires the shared liveness browser (${playwrightInstallHint()}): ${err.message}`,
       { cause: err },
     );
   }
   console.error(`\nVerifying liveness of ${offers.length} match(es) with Playwright (sequential)...`);
-  const browser = await chromium.launch(browserLaunchOptions(
-    { headless: true },
-    { projectRoot: SCAN_DATA_ROOT, processEnv: BROWSER_PROCESS_ENV },
-  ));
+  const launch = () => launchCareerOpsBrowser({
+    headless: true,
+    visible: false,
+    purpose: 'public-navigation',
+    projectRoot: SCAN_DATA_ROOT,
+    processEnv: BROWSER_PROCESS_ENV,
+    ttlS: ORGO_LONG_SESSION_TTL_S,
+  });
   const live = [];
+  let browser = null;
+  let page = null;
+  async function openBrowser() {
+    await closeBrowserQuietly(browser);
+    browser = await launch();
+    page = await newLivenessPage(browser);
+  }
   try {
-    const page = await newLivenessPage(browser);
+    await openBrowser();
     // Sequential — project rule: never Playwright in parallel
     for (const offer of offers) {
-      const { result, reason } = await checkUrlLiveness(page, offer.url);
-      const icon = result === 'active' ? '✅' : result === 'expired' ? '❌' : '⚠️';
-      console.error(`  ${icon} ${result.padEnd(9)} ${offer.company} | ${offer.title}${result === 'expired' ? ` (${reason})` : ''}`);
-      if (result !== 'expired') live.push(offer); // keep 'uncertain' — transient errors retry next scan
+      let reconnectAttempts = 0;
+      while (true) {
+        try {
+          if (!isBrowserUsable(browser)) await openBrowser();
+          const verdict = await checkUrlLiveness(page, offer.url);
+          const lostMidCheck = !isBrowserUsable(browser)
+            || (verdict.result === 'uncertain' && isBrowserDisconnected(null, verdict.reason || ''));
+          if (lostMidCheck) {
+            const dropped = new Error('browser disconnected during the liveness check');
+            dropped.code = 'browser_disconnected';
+            throw dropped;
+          }
+          const { result, reason } = verdict;
+          const icon = result === 'active' ? '✅' : result === 'expired' ? '❌' : '⚠️';
+          console.error(`  ${icon} ${result.padEnd(9)} ${offer.company} | ${offer.title}${result === 'expired' ? ` (${reason})` : ''}`);
+          if (result !== 'expired') live.push(offer); // keep 'uncertain' — transient errors retry next scan
+          break;
+        } catch (err) {
+          if (!isBrowserDisconnected(browser, err)) throw err;
+          await closeBrowserQuietly(browser);
+          browser = null;
+          page = null;
+          if (reconnectAttempts < 1) {
+            reconnectAttempts++;
+            continue;
+          }
+          console.error(`  ⚠️ unverified ${offer.company} | ${offer.title} (browser disconnected; not counted as live)`);
+          break;
+        }
+      }
     }
   } finally {
-    await browser.close();
+    await closeBrowserQuietly(browser);
   }
   console.error(`  → ${live.length}/${offers.length} passed liveness`);
   return live;

@@ -36,7 +36,8 @@ import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { detectNonContentMarker, MIN_ARCHIVE_CHARS } from './check-jd-archive.mjs';
-import { browserLaunchOptions } from './lib/browser-launch.mjs';
+import { launchCareerOpsBrowser } from './lib/browser-launch.mjs';
+import { ORGO_LONG_SESSION_TTL_S, isBrowserDisconnected, isBrowserUsable, closeBrowserQuietly } from './lib/browser-recovery.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
@@ -549,7 +550,7 @@ export async function archiveUrl(browser, url, { company: companyHint, role: rol
     return { filename, reference, url, size: pdfBuffer.length };
 
   } finally {
-    await context.close();
+    await context.close().catch(() => {});
   }
 }
 
@@ -596,21 +597,47 @@ async function main() {
     // Loaded here, after --help / --dry-run / a missing pipeline have already
     // returned. A static import made those paths wait on the browser package
     // and crash when it was not installed.
-    const { chromium } = await import('./lib/hardened-chromium.mjs');
-    const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
+    const launch = () => launchCareerOpsBrowser({
+      headless: true,
+      visible: false,
+      purpose: 'public-navigation',
+      ttlS: ORGO_LONG_SESSION_TTL_S,
+    });
+    let browser = await launch();
     try {
       for (const { url, company, role } of targets) {
-        try {
-          const result = await archiveUrl(browser, url, { company, role });
-          results.push(result);
-        } catch (err) {
-          console.error(`   ❌  Failed: ${err.message.split('\n')[0]}`);
-          results.push({ url, error: err.message });
-          failed++;
+        let reconnectAttempts = 0;
+        while (true) {
+          if (!isBrowserUsable(browser)) {
+            await closeBrowserQuietly(browser);
+            browser = await launch();
+          }
+          try {
+            const result = await archiveUrl(browser, url, { company, role });
+            results.push(result);
+            break;
+          } catch (err) {
+            if (isBrowserDisconnected(browser, err)) {
+              await closeBrowserQuietly(browser);
+              browser = null;
+              if (reconnectAttempts < 1) {
+                reconnectAttempts++;
+                continue;
+              }
+              console.error(`   ⚠️  Unverified: browser disconnected; ${url} was not archived`);
+              results.push({ url, error: 'browser disconnected before verification completed', unverified: true });
+              failed++;
+              break;
+            }
+            console.error(`   ❌  Failed: ${err.message.split('\n')[0]}`);
+            results.push({ url, error: err.message });
+            failed++;
+            break;
+          }
         }
       }
     } finally {
-      await browser.close();
+      await closeBrowserQuietly(browser);
     }
   }
 

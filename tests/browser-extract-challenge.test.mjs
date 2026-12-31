@@ -37,6 +37,10 @@ export const chromium = {
     close: async () => {},
   }),
 };
+export async function launchOrgoBrowser() {
+  const { launch } = chromium;
+  return launch();
+}
 `);
 const hooks = join(dir, 'hooks.mjs');
 writeFileSync(hooks, `
@@ -59,7 +63,7 @@ function extract(status, pageTitle, h1, body) {
   const raw = { title: h1, text: body, anchors: [], jsonLdDescription: '', jsonLdTitle: '', bodyText: body, pageTitle };
   const r = spawnSync(NODE, ['--import', pathToFileURL(register).href, join(ROOT, 'browser-extract.mjs'), URL_], {
     cwd: dir, encoding: 'utf8', timeout: 60000,
-    env: { ...process.env, FAKE_PAGE: JSON.stringify({ status, url: URL_, raw }) },
+    env: { ...process.env, ORGO_BROWSER_MODULE: fake, FAKE_PAGE: JSON.stringify({ status, url: URL_, raw }) },
   });
   // The error is the JSON line; newer Node versions add a deprecation warning
   // for module.register() after it.

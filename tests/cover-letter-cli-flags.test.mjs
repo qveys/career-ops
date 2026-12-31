@@ -187,7 +187,7 @@ test('renderHtmlToPdf reports an overflowing cover letter as a cover letter', ()
     const stubBrowser = async () => ({
       async newPage() {
         return {
-          async goto() {},
+          async goto() {}, async setContent() {},
           async evaluate() {},
           async pdf() {
             return Buffer.from('%PDF-1.7\\n1 0 obj\\n<< /Type /Catalog /Pages 2 0 R >>\\nendobj\\n'

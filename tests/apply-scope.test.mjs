@@ -130,11 +130,15 @@ test('allowed roots are this checkout and the configured data root only', async 
   }
 });
 
-test('freshLaunchOptions starts a new browser and refuses an attached one', async () => {
+test('freshLaunchOptions starts a new Orgo browser and refuses an attached/local one', async () => {
   const { freshLaunchOptions, ApplyScopeError, HEADED_APPLY_LAUNCH, BUNDLED_HEADED_LAUNCH, defaultLaunchOptions } = await import('../apply-scope.mjs');
-  const { chromiumSandboxStatus } = await import('../lib/browser-launch.mjs');
   const fresh = freshLaunchOptions({ headless: false });
-  assert.deepEqual(fresh, { chromiumSandbox: chromiumSandboxStatus().enabled, headless: false });
+  assert.deepEqual(fresh, {
+    purpose: 'public-navigation',
+    visible: true,
+    headless: false,
+    profile: 'talent',
+  });
   assert.equal(JSON.stringify(fresh).includes('remote-debugging'), false);
   assert.equal(Object.hasOwn(fresh, 'userDataDir'), false);
 
@@ -145,23 +149,22 @@ test('freshLaunchOptions starts a new browser and refuses an attached one', asyn
     { args: ['--remote-debugging-pipe'] },
     { userDataDir: join(tmpdir(), 'chrome-profile') },
     { executablePath: join(tmpdir(), 'DevToolsActivePort') },
+    { channel: 'chrome' },
+    { chromiumSandbox: false },
   ];
   for (const options of refused) {
     assert.throws(() => freshLaunchOptions(options), ApplyScopeError);
   }
 
-  // A form is a third-party page: no launch goes without the sandbox, and no
-  // caller can ask for one, since the key is refused like any attach option.
-  // The headed launch names the chrome channel, whose setuid helper can start
-  // the sandbox on Linux where the bundled Chromium cannot.
-  assert.equal(HEADED_APPLY_LAUNCH.chromiumSandbox, chromiumSandboxStatus({ channel: 'chrome' }).enabled);
-  for (const launch of [BUNDLED_HEADED_LAUNCH, defaultLaunchOptions()]) {
-    assert.equal(launch.chromiumSandbox, chromiumSandboxStatus().enabled);
+  for (const launch of [HEADED_APPLY_LAUNCH, BUNDLED_HEADED_LAUNCH, defaultLaunchOptions()]) {
+    assert.equal(launch.purpose, 'public-navigation');
+    assert.equal(launch.visible, true);
+    assert.equal(launch.headless, false);
+    assert.equal(launch.profile, 'talent');
+    assert.equal(Object.hasOwn(launch, 'channel'), false);
+    assert.equal(Object.hasOwn(launch, 'chromiumSandbox'), false);
   }
-  assert.throws(() => freshLaunchOptions({ chromiumSandbox: false }), ApplyScopeError);
-
-  assert.equal(HEADED_APPLY_LAUNCH.channel, 'chrome');
-  assert.equal(HEADED_APPLY_LAUNCH.headless, false);
+  assert.equal(HEADED_APPLY_LAUNCH.ttlS, 3600);
   assert.equal(JSON.stringify(HEADED_APPLY_LAUNCH).includes('remote-debugging'), false);
   assert.equal(Object.hasOwn(HEADED_APPLY_LAUNCH, 'userDataDir'), false);
 });
@@ -298,6 +301,9 @@ test('check-path and launch-options stay inside the project browser', () => {
   assert.equal(launch.status, 0, describeSpawn(launch));
   const options = JSON.parse(launch.stdout);
   assert.equal(options.headless, false);
+  assert.equal(options.visible, true);
+  assert.equal(options.purpose, 'public-navigation');
+  assert.equal(options.profile, 'talent');
   assert.equal(Object.hasOwn(options, 'channel'), false);
   assert.equal(JSON.stringify(options).includes('remote-debugging'), false);
 

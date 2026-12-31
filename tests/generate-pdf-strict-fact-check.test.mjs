@@ -53,7 +53,7 @@ endobj
 << /Type /Page /Parent 2 0 R >>
 endobj
 %%EOF\`, 'latin1');
-const page = () => ({ async goto() {}, async evaluate() {}, async pdf() { return PDF; }, async close() {} });
+const page = () => ({ async goto() {}, async setContent() {}, async evaluate() {}, async pdf() { return PDF; }, async close() {} });
 export const chromium = {
   async launch() {
     return {
@@ -64,6 +64,11 @@ export const chromium = {
   },
 };
 `, 'utf-8');
+writeFileSync(join(sandbox, 'fake-orgo-browser.mjs'), `
+import { chromium as pw } from 'playwright';
+export async function launchOrgoBrowser() { return pw.launch(); }
+`, 'utf-8');
+process.env.ORGO_BROWSER_MODULE = join(sandbox, 'fake-orgo-browser.mjs');
 
 const cvDoc = (body) => `<!doctype html>\n<html>\n  <body>\n    <main><h1>Jordan Example</h1><p>${body}</p></main>\n  </body>\n</html>\n`;
 writeFileSync(join(sandbox, 'cv.md'), '# Jordan Example\n\n- Led a team of 4 engineers and cut p95 latency by 30%.\n', 'utf-8');

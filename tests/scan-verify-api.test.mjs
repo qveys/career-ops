@@ -12,75 +12,81 @@ const gone = { result: 'expired', code: 'greenhouse_api_gone', reason: 'ATS API 
 const uncertain = { result: 'uncertain', code: 'linkedin_ambiguous', reason: 'Posting could not be classified' };
 const body = 'Build reliable services with our platform engineering team. '.repeat(12);
 const urls = (offers) => offers.map((item) => item.url);
-const noBrowser = async () => { throw new Error('Playwright must not be imported for this batch'); };
+const noBrowser = async () => { throw new Error('The real browser must not be launched for this batch'); };
 
-function browserHarness(fixtures = {}, { searchResults = [], searchRedirect = null, pageError = null } = {}) {
-  const state = { loads: 0, launches: [], closes: 0, navigations: [], abortedRequests: [], inFlight: 0, maxInFlight: 0 };
-  const chromium = {
-    async launch({ headless }) {
-      state.launches.push(headless);
-      let current = 'about:blank';
-      let fixture = {};
-      let guarded = false;
-      let routeHandler;
-      const page = {
-        async route(_pattern, handler) { guarded = true; routeHandler = handler; },
-        async goto(url) {
-          current = url;
-          state.navigations.push({ url, headless, guarded, at: Date.now() });
-          state.inFlight += 1;
-          state.maxInFlight = Math.max(state.maxInFlight, state.inFlight);
-          try {
-            await Promise.resolve();
-            if (url === 'about:blank' || url.startsWith('https://html.duckduckgo.com/html/?')) {
-              fixture = {};
-              if (url !== 'about:blank' && searchRedirect && routeHandler) {
-                let aborted = false;
-                await routeHandler({
-                  request: () => ({ url: () => searchRedirect }),
-                  async abort() { aborted = true; state.abortedRequests.push(searchRedirect); },
-                  async continue() {},
-                });
-                if (aborted) throw new Error('search redirect blocked');
-              }
-              return { status: () => 200 };
+function browserHarness(fixtures = {}, { searchResults = [], searchRedirect = null, pageError = null, disconnectOnce = [] } = {}) {
+  const state = { launches: [], ttls: [], closes: 0, navigations: [], abortedRequests: [], inFlight: 0, maxInFlight: 0 };
+  const disconnectedOnce = new Set();
+  async function launchBrowser({ headless = true, ttlS } = {}) {
+    state.launches.push(headless);
+    state.ttls.push(ttlS);
+    let connected = true;
+    let current = 'about:blank';
+    let fixture = {};
+    let guarded = false;
+    let routeHandler;
+    const page = {
+      async route(_pattern, handler) { guarded = true; routeHandler = handler; },
+      async goto(url) {
+        if (!connected) throw new Error('Target page, context or browser has been closed');
+        current = url;
+        state.navigations.push({ url, headless, guarded, at: Date.now() });
+        state.inFlight += 1;
+        state.maxInFlight = Math.max(state.maxInFlight, state.inFlight);
+        try {
+          await Promise.resolve();
+          if (url === 'about:blank' || url.startsWith('https://html.duckduckgo.com/html/?')) {
+            fixture = {};
+            if (url !== 'about:blank' && searchRedirect && routeHandler) {
+              let aborted = false;
+              await routeHandler({
+                request: () => ({ url: () => searchRedirect }),
+                async abort() { aborted = true; state.abortedRequests.push(searchRedirect); },
+                async continue() {},
+              });
+              if (aborted) throw new Error('search redirect blocked');
             }
-            const value = fixtures[url];
-            assert.ok(value, `missing browser fixture for ${url}`);
-            fixture = typeof value === 'function' ? value(headless) : value;
-            if (fixture.error) throw new Error(fixture.error);
-            return { status: () => fixture.status ?? 200 };
-          } finally {
-            state.inFlight -= 1;
+            return { status: () => 200 };
           }
-        },
-        async waitForTimeout() {},
-        url: () => fixture.finalUrl || current,
-        async evaluate(fn) {
-          const source = String(fn);
-          if (source.includes('a.result__a')) return searchResults;
-          if (source.includes('document.body')) return fixture.body ?? body;
-          return fixture.controls ?? ['Apply now'];
-        },
-      };
-      return {
-        async newContext() {
-          return { async newPage() {
-            if (pageError) throw pageError;
-            return page;
-          } };
-        },
-        async close() { state.closes += 1; },
-      };
-    },
-  };
-  return {
-    state,
-    async loadPlaywright() {
-      state.loads += 1;
-      return { chromium };
-    },
-  };
+          const value = fixtures[url];
+          assert.ok(value, `missing browser fixture for ${url}`);
+          fixture = typeof value === 'function' ? value(headless) : value;
+          if (fixture.error) throw new Error(fixture.error);
+          if (disconnectOnce.includes(url) && !disconnectedOnce.has(url)) {
+            disconnectedOnce.add(url);
+            connected = false;
+            throw new Error('Target page, context or browser has been closed');
+          }
+          if (fixture.disconnect) {
+            connected = false;
+            throw new Error('Target page, context or browser has been closed');
+          }
+          return { status: () => fixture.status ?? 200 };
+        } finally {
+          state.inFlight -= 1;
+        }
+      },
+      async waitForTimeout() {},
+      url: () => fixture.finalUrl || current,
+      async evaluate(fn) {
+        const source = String(fn);
+        if (source.includes('a.result__a')) return searchResults;
+        if (source.includes('document.body')) return fixture.body ?? body;
+        return fixture.controls ?? ['Apply now'];
+      },
+    };
+    return {
+      isConnected: () => connected,
+      async newContext() {
+        return { async newPage() {
+          if (pageError) throw pageError;
+          return page;
+        } };
+      },
+      async close() { state.closes += 1; connected = false; },
+    };
+  }
+  return { state, launchBrowser };
 }
 
 await test('API-only batches use real ATS responses without importing Playwright', async () => {
@@ -100,7 +106,7 @@ await test('API-only batches use real ATS responses without importing Playwright
     return new Response('{"jobs":[]}', { status: 200 });
   };
   try {
-    const result = await verifyOffers(items, { headedFallback: true, throttleBaseMs: 10_000 }, { loadPlaywright: noBrowser });
+    const result = await verifyOffers(items, { headedFallback: true, throttleBaseMs: 10_000 }, { launchBrowser: noBrowser });
     assert.deepEqual(urls(result.verified), [items[0].url]);
     assert.deepEqual(urls(result.expired), [items[1].url, items[2].url]);
     assert.deepEqual(result.dropped, []);
@@ -113,9 +119,9 @@ await test('API-only batches use real ATS responses without importing Playwright
 
 await test('empty batches and terminal API uncertainty need no browser', async () => {
   let calls = 0;
-  const dependencies = { checkApi: async () => { calls += 1; return uncertain; }, loadPlaywright: noBrowser };
+  const dependencies = { checkApi: async () => { calls += 1; return uncertain; }, launchBrowser: noBrowser };
   const empty = await verifyOffers([], {}, dependencies);
-  assert.deepEqual(empty, { verified: [], expired: [], dropped: [], invalid: [], migrated: [], verificationStatusByOffer: new Map() });
+  assert.deepEqual(empty, { verified: [], expired: [], dropped: [], invalid: [], migrated: [], unverified: [], verificationStatusByOffer: new Map() });
   assert.equal(calls, 0);
   const item = offer('https://www.linkedin.com/jobs/view/123');
   const result = await verifyOffers([item], {}, dependencies);
@@ -138,7 +144,7 @@ await test('API checks have bounded concurrency and retain input order', async (
       inFlight -= 1;
       return active;
     },
-    loadPlaywright: noBrowser,
+    launchBrowser: noBrowser,
   });
   assert.ok(maxInFlight > 1, 'API checks should overlap instead of serializing every request');
   assert.ok(maxInFlight <= 10, `API checks exceeded the scanner limit: ${maxInFlight}`);
@@ -157,7 +163,7 @@ await test('guards reject unsafe URLs before an API call or browser import', asy
   let calls = 0;
   const result = await verifyOffers(items, {}, {
     checkApi: async () => { calls += 1; return active; },
-    loadPlaywright: noBrowser,
+    launchBrowser: noBrowser,
   });
   assert.equal(calls, 0, 'even an embedded ATS id must not bypass the original URL guard');
   assert.deepEqual(urls(result.invalid), urls(items));
@@ -181,7 +187,7 @@ await test('null and thrown API checks fall back sequentially and preserve brows
       if (url === items[1].url) throw new Error('unexpected provider error');
       return null;
     },
-    loadPlaywright: harness.loadPlaywright,
+    launchBrowser: harness.launchBrowser,
   });
   assert.deepEqual(urls(result.verified), [items[0].url, items[1].url, items[4].url]);
   assert.deepEqual(urls(result.expired), [items[2].url]);
@@ -189,7 +195,6 @@ await test('null and thrown API checks fall back sequentially and preserve brows
   assert.deepEqual(result.invalid, []);
   assert.deepEqual(harness.state.navigations.map((item) => item.url), urls(items.slice(1)));
   assert.equal(harness.state.maxInFlight, 1, 'Playwright must remain sequential');
-  assert.equal(harness.state.loads, 1);
   assert.deepEqual(harness.state.launches, [true]);
   assert.equal(harness.state.closes, 1);
 });
@@ -206,7 +211,7 @@ await test('real API throttling errors, server errors, and network failures reac
     throw new Error('network unavailable');
   };
   try {
-    const result = await verifyOffers(items, {}, { loadPlaywright: harness.loadPlaywright });
+    const result = await verifyOffers(items, {}, { launchBrowser: harness.launchBrowser });
     assert.deepEqual(result.verified, items);
     assert.equal(requested.length, items.length);
     assert.deepEqual(harness.state.navigations.map((item) => item.url), urls(items));
@@ -217,22 +222,20 @@ await test('real API throttling errors, server errors, and network failures reac
   }
 });
 
-await test('browser import and launch failures remain actionable; page failures close the browser', async () => {
+await test('browser launch failures remain actionable; page failures close the browser', async () => {
   // The advice follows the host (NixOS gets the dev shell, not the install
   // command); tests/playwright-install-hint.test.mjs covers both forms.
   const hint = playwrightInstallHint().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const items = [offer('https://example.com/jobs/one')];
   const checkApi = async () => null;
-  await assert.rejects(verifyOffers(items, {}, {
-    checkApi,
-    loadPlaywright: async () => { throw new Error('package missing'); },
-  }), new RegExp(`--verify requires Playwright with Chromium \\(${hint}\\): package missing`));
-  await assert.rejects(verifyOffers(items, {}, {
-    checkApi,
-    loadPlaywright: async () => ({ chromium: { launch: async () => { throw new Error('executable missing'); } } }),
-  }), new RegExp(`--verify could not launch Chromium \\(${hint}, or re-run without --verify\\): executable missing`));
+  for (const message of ['package missing', 'executable missing']) {
+    await assert.rejects(verifyOffers(items, {}, {
+      checkApi,
+      launchBrowser: async () => { throw new Error(message); },
+    }), new RegExp(`--verify could not launch Orgo Chromium \\(${hint}, or re-run without --verify\\): ${message}`));
+  }
   const harness = browserHarness({}, { pageError: new Error('page creation failed') });
-  await assert.rejects(verifyOffers(items, {}, { checkApi, loadPlaywright: harness.loadPlaywright }), /page creation failed/);
+  await assert.rejects(verifyOffers(items, {}, { checkApi, launchBrowser: harness.launchBrowser }), /page creation failed/);
   assert.equal(harness.state.closes, 1, 'a launched browser must close if page initialization fails');
 });
 
@@ -241,13 +244,14 @@ await test('headed fallback stays lazy and cleans up both browsers after a chall
   const harness = browserHarness({ [item.url]: (headless) => headless ? { status: 403 } : {} });
   const result = await verifyOffers([item], { headedFallback: true }, {
     checkApi: async () => null,
-    loadPlaywright: harness.loadPlaywright,
+    launchBrowser: harness.launchBrowser,
     // The robots.txt gate (#5776) is on by default; answer it here so the test
     // never reaches the network.
     robotsGate: async () => ({ allowed: true, code: 'robots_allowed', reason: 'permits /jobs/challenge for career-ops' }),
   });
   assert.deepEqual(result.verified, [item]);
   assert.deepEqual(harness.state.launches, [true, false]);
+  assert.deepEqual(harness.state.ttls, [3600, 3600], 'both headless and headed fallback must request a 1-hour Orgo session');
   assert.deepEqual(harness.state.navigations.map(({ headless }) => headless), [true, false]);
   assert.equal(harness.state.closes, 2);
 });
@@ -258,7 +262,7 @@ await test('a robots.txt that does not permit the path skips the headed retry an
   const gated = [];
   const result = await verifyOffers([item], { headedFallback: true }, {
     checkApi: async () => null,
-    loadPlaywright: harness.loadPlaywright,
+    launchBrowser: harness.launchBrowser,
     robotsGate: async (url) => {
       gated.push(url);
       return { allowed: false, code: 'robots_disallowed', reason: 'disallows /jobs/challenge for career-ops' };
@@ -283,7 +287,7 @@ await test('API HTTP-gone rediscovery verifies the new URL and still throttles t
       if (url === old.url) return { ...gone, code: 'greenhouse-embedded_api_gone' };
       return null;
     },
-    loadPlaywright: harness.loadPlaywright,
+    launchBrowser: harness.launchBrowser,
   });
   assert.deepEqual(result.migrated, [{ ...old, url: newUrl, previousUrl: old.url }]);
   assert.deepEqual(result.verified, [next]);
@@ -294,7 +298,6 @@ await test('API HTTP-gone rediscovery verifies the new URL and still throttles t
   assert.ok(navigation.some(({ url }) => url === newUrl), 'a discovered URL requires a live browser recheck');
   assert.equal(navigation.at(-1).url, next.url);
   assert.ok(navigation.at(-1).at - navigation[0].at >= 24, 'migration must not skip browser throttling');
-  assert.equal(harness.state.loads, 1);
   assert.equal(harness.state.closes, 1);
 });
 
@@ -309,7 +312,7 @@ await test('rediscovery only handles HTTP-gone, and an uncertain replacement nev
       if (url === soft.url) return { ...gone, code: 'ashby_api_unlisted' };
       return gone;
     },
-    loadPlaywright: harness.loadPlaywright,
+    launchBrowser: harness.launchBrowser,
   });
   assert.deepEqual(result.migrated, []);
   assert.deepEqual(urls(result.expired), [old.url, soft.url, untracked.url]);
@@ -323,10 +326,34 @@ await test('the first API-gone search blocks private redirects through the share
   const harness = browserHarness({}, { searchRedirect: target });
   const result = await verifyOffers([item], { rediscover: true }, {
     checkApi: async () => gone,
-    loadPlaywright: harness.loadPlaywright,
+    launchBrowser: harness.launchBrowser,
   });
   assert.deepEqual(harness.state.abortedRequests, [target]);
   assert.deepEqual(result.migrated, []);
   assert.deepEqual(urls(result.expired), [item.url]);
   assert.equal(harness.state.closes, 1);
+});
+
+await test('a disconnected browser is reopened and the in-flight offer is retried; persistent disconnection is never verified', async () => {
+  const first = offer('https://example.com/jobs/reconnect-one');
+  const second = offer('https://example.com/jobs/reconnect-two');
+  const reconnect = browserHarness({ [first.url]: {}, [second.url]: {} }, { disconnectOnce: [first.url] });
+  const result = await verifyOffers([first, second], {}, {
+    checkApi: async () => null,
+    launchBrowser: reconnect.launchBrowser,
+  });
+  assert.deepEqual(result.verified, [first, second], 'the offer in flight when the browser dropped is retried and verified');
+  assert.deepEqual(reconnect.state.launches, [true, true], 'the dropped browser is reopened');
+  assert.deepEqual(reconnect.state.ttls, [3600, 3600]);
+  assert.equal(reconnect.state.closes, 2, 'the dropped handle is closed before reopening');
+
+  const broken = browserHarness({ [first.url]: { disconnect: true } });
+  const unverifiable = await verifyOffers([first], {}, {
+    checkApi: async () => null,
+    launchBrowser: broken.launchBrowser,
+  });
+  assert.deepEqual(unverifiable.verified, [], 'a persistent disconnect must not count as verified');
+  assert.deepEqual(urls(unverifiable.unverified), [first.url]);
+  assert.deepEqual(unverifiable.expired, []);
+  assert.deepEqual(broken.state.launches, [true, true], 'one reopen attempt is made before giving up');
 });

@@ -38,7 +38,7 @@ const pdf = Buffer.from('%PDF-1.7\\n1 0 obj\\n<< /Type /Catalog /Pages 2 0 R >>\
   + '2 0 obj\\n<< /Type /Pages /Count 1 >>\\nendobj\\n%%EOF');
 const launchBrowser = async () => ({
   async newPage() {
-    return { async goto() {}, async evaluate() {}, async pdf() { return pdf; } };
+    return { async goto() {}, async setContent() {}, async evaluate() {}, async pdf() { return pdf; } };
   },
   async close() {},
 });

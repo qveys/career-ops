@@ -122,8 +122,7 @@ function makePage() {
   let failing = false;
   let renderedHtml = '';
   return {
-    async goto(url) {
-      const html = await readFile(new URL(url), 'utf-8');
+    async setContent(html) {
       renderedHtml = html;
       failing = html.includes('BATCH_FAIL');
     },
@@ -165,6 +164,11 @@ export const chromium = {
   },
 };
 `, 'utf-8');
+writeFileSync(join(sandbox, 'fake-orgo-browser.mjs'), `
+import { chromium as pw } from 'playwright';
+export async function launchOrgoBrowser() { return pw.launch(); }
+`, 'utf-8');
+process.env.ORGO_BROWSER_MODULE = join(sandbox, 'fake-orgo-browser.mjs');
 
 function htmlDoc(body) {
   return `<!doctype html>\n<html>\n  <body>\n    <main>${body}</main>\n  </body>\n</html>\n`;

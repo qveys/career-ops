@@ -47,7 +47,7 @@ const makeChromium = () => {
 // 1. A live page is still reused, so the cache keeps working.
 {
   const chromium = makeChromium();
-  const provider = createHeadedPageProvider(chromium);
+  const provider = createHeadedPageProvider(null, { launchBrowser: () => { const { launch } = chromium; return launch(); } });
   const first = await provider.get();
   const second = await provider.get();
 
@@ -59,7 +59,7 @@ const makeChromium = () => {
 // 2. The reported bug: page closed mid-run.
 {
   const chromium = makeChromium();
-  const provider = createHeadedPageProvider(chromium);
+  const provider = createHeadedPageProvider(null, { launchBrowser: () => { const { launch } = chromium; return launch(); } });
   const first = await provider.get();
   first.closed = true; // the headed window went away
 
@@ -73,7 +73,7 @@ const makeChromium = () => {
 // 3. The browser disconnecting counts too, even if the page handle looks open.
 {
   const chromium = makeChromium();
-  const provider = createHeadedPageProvider(chromium);
+  const provider = createHeadedPageProvider(null, { launchBrowser: () => { const { launch } = chromium; return launch(); } });
   const first = await provider.get();
   chromium.launches[0].connected = false; // browser died, page handle untouched
 
@@ -105,7 +105,7 @@ const makeChromium = () => {
       throw new Error('no display available');
     },
   };
-  const provider = createHeadedPageProvider(chromium);
+  const provider = createHeadedPageProvider(null, { launchBrowser: () => { const { launch } = chromium; return launch(); } });
   await provider.get();       // caches a page that reports itself closed
   const second = await provider.get();
 
@@ -119,7 +119,7 @@ const makeChromium = () => {
 //    the replacement is launched.
 {
   const chromium = makeChromium();
-  const provider = createHeadedPageProvider(chromium);
+  const provider = createHeadedPageProvider(null, { launchBrowser: () => { const { launch } = chromium; return launch(); } });
   const first = await provider.get();
   first.closed = true; // window gone, Chromium process still up
 
@@ -151,13 +151,27 @@ const makeChromium = () => {
   };
   try {
     writeFileSync(join(root, '.env'), 'PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=browser/chrome\n');
-    const provider = createHeadedPageProvider(chromium, { projectRoot: root, processEnv: {} });
+    const provider = createHeadedPageProvider(null, {
+      launchBrowser: async (options) => {
+        launchOptions = options;
+        return {
+          isConnected: () => true,
+          async newContext() {
+            return { async newPage() { return { isClosed: () => false }; } };
+          },
+          async close() {},
+        };
+      },
+    });
     await provider.get();
     await provider.close();
 
-    launchOptions?.executablePath === resolve(root, 'browser/chrome')
-      ? pass('headed fallback preserves the data-root origin of browser settings')
-      : fail(`headed fallback resolved browser settings from the wrong root: ${launchOptions?.executablePath}`);
+    launchOptions?.purpose === 'public-navigation'
+      && launchOptions?.visible === true
+      && launchOptions?.headless === false
+      && launchOptions?.ttlS === 3600
+      ? pass('headed fallback asks Orgo for one long-lived visible session')
+      : fail(`headed fallback did not pass Orgo options: ${JSON.stringify(launchOptions)}`);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
