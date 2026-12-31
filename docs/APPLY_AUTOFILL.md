@@ -2,6 +2,8 @@
 
 The `apply` mode interactive assistant helps you fill out applications for job postings. It opens the form in a Playwright browser this project launches on hermes-desktop via Orgo (`node apply-scope.mjs launch-options` → `launchCareerOpsBrowser`), reads the questions on that page, and drafts personalized answers based on your profile and the evaluated report. It does not attach to your ordinary system browser or a remote-debugging port, and it does not fall back to a local Chrome.
 
+The apply session still installs the route-level URL guard (`installApplyEgressGuard`) on the page context. The local egress proxy (`lib/egress-proxy.mjs`) is deliberately not wired into this browser: the proxy listens in the agent container, and Orgo Chrome on hermes-desktop cannot reach it. The Orgo desktop firewall blocks private networks for that browser, including redirect hops; do not try to reconnect the local proxy to the apply launch.
+
 **CRITICAL RULE: Career-Ops never submits.**
 The agent prepares the responses, selects the options, and types out the text fields. **You always click Submit.** This ensures you have the final say and gives you a chance to review the application before it is sent.
 

@@ -22,7 +22,7 @@ const root = join(here, "..", "..", "..");
 register(
   `data:text/javascript,${encodeURIComponent(`
     export async function resolve(specifier, context, nextResolve) {
-      if (specifier === "playwright-core") {
+      if (specifier === "playwright-core" || (specifier.endsWith("/lib/browser-launch.mjs") && (context.parentURL || "").includes("/web/src/lib/apply/session"))) {
         return { url: ${JSON.stringify(stubUrl)}, shortCircuit: true };
       }
       return nextResolve(specifier, context);
@@ -394,6 +394,7 @@ function careerPage(careerUrl, blockedHref, closed, options = {}) {
   return {
     isConnected: () => false,
     newContext: async () => context,
+    close: async () => {},
   };
 }
 

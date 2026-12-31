@@ -68,8 +68,8 @@ export function freshLaunchOptions(requested = {}) {
   if (requested.purpose != null && requested.purpose !== 'public-navigation' && requested.purpose !== 'local-render') {
     throw new ApplyScopeError('Apply refused invalid Orgo browser purpose.');
   }
-  if (requested.ttlS !== undefined && !(Number.isInteger(requested.ttlS) && requested.ttlS > 0 && requested.ttlS <= 900)) {
-    throw new ApplyScopeError('Apply refused out-of-range Orgo ttlS (1..900).');
+  if (requested.ttlS !== undefined && !(Number.isInteger(requested.ttlS) && requested.ttlS > 0 && requested.ttlS <= 3600)) {
+    throw new ApplyScopeError('Apply refused out-of-range Orgo ttlS (1..3600).');
   }
   if (requested.timeout !== undefined && (typeof requested.timeout !== 'number' || !Number.isFinite(requested.timeout) || requested.timeout < 0)) {
     throw new ApplyScopeError('Apply refused out-of-range browser launch timeout.');
@@ -90,6 +90,7 @@ export const HEADED_APPLY_LAUNCH = freshLaunchOptions({
   headless: false,
   visible: true,
   purpose: 'public-navigation',
+  ttlS: 3600,
 });
 
 export const BUNDLED_HEADED_LAUNCH = freshLaunchOptions({

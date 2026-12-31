@@ -164,6 +164,7 @@ test('freshLaunchOptions starts a new Orgo browser and refuses an attached/local
     assert.equal(Object.hasOwn(launch, 'channel'), false);
     assert.equal(Object.hasOwn(launch, 'chromiumSandbox'), false);
   }
+  assert.equal(HEADED_APPLY_LAUNCH.ttlS, 3600);
   assert.equal(JSON.stringify(HEADED_APPLY_LAUNCH).includes('remote-debugging'), false);
   assert.equal(Object.hasOwn(HEADED_APPLY_LAUNCH, 'userDataDir'), false);
 });

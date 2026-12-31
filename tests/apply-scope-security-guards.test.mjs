@@ -18,18 +18,18 @@ test('freshLaunchOptions refuses local Chrome/CDP knobs and invalid Orgo options
     { chromiumSandbox: false },
     { purpose: 'other' },
     { ttlS: 0 },
-    { ttlS: 901 },
+    { ttlS: 3601 },
     { timeout: -1 },
     { timeout: Number.NaN },
   ]) {
     assert.throws(() => freshLaunchOptions(options), ApplyScopeError, `expected reject for ${JSON.stringify(options)}`);
   }
 
-  const safe = freshLaunchOptions({ headless: true, visible: false, timeout: 15_000, ttlS: 600 });
+  const safe = freshLaunchOptions({ headless: true, visible: false, timeout: 15_000, ttlS: 3600 });
   assert.equal(safe.headless, true);
   assert.equal(safe.visible, false);
   assert.equal(safe.timeout, 15_000);
-  assert.equal(safe.ttlS, 600);
+  assert.equal(safe.ttlS, 3600);
   assert.equal(safe.purpose, 'public-navigation');
   assert.equal(safe.profile, 'talent');
   assert.equal(Object.hasOwn(safe, 'args'), false);

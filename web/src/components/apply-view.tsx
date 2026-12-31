@@ -152,6 +152,8 @@ export function ApplyView() {
         </p>
       )}
 
+      {!busy && <SessionExpiryWarning expiresAt={a.expiresAt} />}
+
       {!busy && (
         <div className="co-rise">
           <ApplyIssues issues={a.issues} />
@@ -709,5 +711,27 @@ function FieldRow({
         <input {...controlProps} type={["email", "tel", "url", "number", "date"].includes(f.type) ? f.type : "text"} maxLength={f.maxLength} value={value} onChange={(e) => onChange(e.target.value)} placeholder={needs ? t("You fill this one.") : "…"} className={base} />
       )}
     </div>
+  );
+}
+
+function SessionExpiryWarning({ expiresAt }: { expiresAt: number | null }) {
+  const t = useT();
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (expiresAt == null) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, [expiresAt]);
+  if (expiresAt == null) return null;
+  const left = expiresAt - now;
+  if (left > 5 * 60_000) return null;
+  const message = left > 0
+    ? t("This application session closes in {min} min — finish or reopen the form before then.", { min: Math.max(1, Math.ceil(left / 60_000)) })
+    : t("This application session has expired. Open the form again.");
+  return (
+    <p className="co-rise mb-3 flex items-start gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-800 backdrop-blur-sm dark:text-amber-400">
+      <AlertTriangle className="mt-0.5 size-4 shrink-0" /> {message}
+    </p>
   );
 }

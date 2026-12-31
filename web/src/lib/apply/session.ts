@@ -27,7 +27,7 @@ type ApplyLaunch = {
   timeout?: number;
 };
 
-/** A core script (`apply-scope`, `lib/egress-proxy`) by its root-relative name. */
+/** A core script (`apply-scope`, `lib/browser-launch`) by its root-relative name. */
 function rootScriptFile(name: string): string {
   const explicit = (process.env.CAREER_OPS_CODE_ROOT || "").trim();
   if (explicit) return resolveRootScript(resolveCodeRoot(process.cwd(), process.env), name);
@@ -45,21 +45,6 @@ function rootScriptFile(name: string): string {
 async function applyLaunch(): Promise<{ HEADED_APPLY_LAUNCH: ApplyLaunch; BUNDLED_HEADED_LAUNCH: ApplyLaunch }> {
   const file = rootScriptFile("apply-scope");
   return import(/* webpackIgnore: true */ pathToFileURL(file).href) as Promise<{ HEADED_APPLY_LAUNCH: ApplyLaunch; BUNDLED_HEADED_LAUNCH: ApplyLaunch }>;
-}
-
-type EgressLaunch = ApplyLaunch & { proxy?: { server: string; bypass?: string } };
-
-/** The launch options with the core egress filter (lib/egress-proxy.mjs) as the
- *  browser's proxy. installApplyEgressGuard's route() sees only the first URL of
- *  a redirected request, so a page that redirected into private space was
- *  loaded (GHSA-wwfx); the filter sees every connection, redirect hops included,
- *  and checks the address it dials. */
-async function withEgressFilter(options: ApplyLaunch): Promise<EgressLaunch> {
-  const file = rootScriptFile("lib/egress-proxy");
-  const { egressLaunchOptions } = (await import(/* webpackIgnore: true */ pathToFileURL(file).href)) as {
-    egressLaunchOptions: (o: ApplyLaunch) => Promise<EgressLaunch>;
-  };
-  return egressLaunchOptions(options);
 }
 
 /** The frame with the most interactive controls — where the agentic interpreter
@@ -189,21 +174,39 @@ async function enrichFromAts(url: string, fields: ApplyField[]): Promise<void> {
 
 // handoffHosts: the apply.handoff_hosts list read when the session opened, kept
 // so the streamed drive refuses those hosts with the same list (refusedDestination).
-type Session = { id: string; url: string; title: string; fields: ApplyField[]; context: BrowserContext; page: Page; frame: Frame; createdAt: number; formShot?: string; written?: Map<string, string>; handoffHosts?: string[] };
+type Session = { id: string; url: string; title: string; fields: ApplyField[]; browser: Browser; context: BrowserContext; page: Page; frame: Frame; createdAt: number; expiresAt: number; formShot?: string; written?: Map<string, string>; handoffHosts?: string[] };
 
 declare global {
   // eslint-disable-next-line no-var
   var __coApplySessions: Map<string, Session> | undefined;
-  // eslint-disable-next-line no-var
-  var __coHeadedBrowser: Browser | undefined;
-  // eslint-disable-next-line no-var
-  var __coIdleTimer: ReturnType<typeof setTimeout> | undefined;
 }
 const SESSIONS: Map<string, Session> = (globalThis.__coApplySessions ??= new Map());
 
-async function headedBrowser(): Promise<Browser> {
-  const b = globalThis.__coHeadedBrowser;
-  if (b && b.isConnected()) return b;
+/** The Orgo bridge closes the browser `ttlS` seconds after launch; the apply
+ *  launch sets ttlS: 3600. Sessions live exactly that long and are pruned at
+ *  the same moment their browser goes away. */
+const SESSION_TTL_MS = 60 * 60_000;
+/** The UI shows this warning before a session closes. */
+export const SESSION_CLOSE_WARNING_MS = 5 * 60_000;
+
+function launchErrorMessage(err: unknown): string {
+  const code = (err as { code?: unknown })?.code;
+  const detail = (err as Error)?.message || String(err);
+  if (code === "session_busy") {
+    return "Orgo already has 2 browser sessions open (the maximum, PDF renders included). Close an application or a PDF, then try again.";
+  }
+  if (code === "desktop_stopped") {
+    return "The Orgo desktop is stopped. Start it, then try again.";
+  }
+  if (code === "profile_not_allowed") {
+    return "The Orgo desktop does not allow this profile for Playwright. Apply cannot open a browser.";
+  }
+  return `The apply feature needs Orgo Playwright on hermes-desktop (profile talent). ${detail}`;
+}
+
+/** Each application gets its own Orgo browser: the next one must not inherit
+ *  the time left on a previous application's browser. */
+async function launchHeadedBrowser(): Promise<Browser> {
   const { HEADED_APPLY_LAUNCH } = await applyLaunch();
   // Prefer the checkout's shared Orgo launcher; fall back to resolving from apply-scope's sibling.
   let launchCareerOpsBrowser: (options?: ApplyLaunch) => Promise<Browser>;
@@ -213,45 +216,35 @@ async function headedBrowser(): Promise<Browser> {
     };
     ({ launchCareerOpsBrowser } = browserLaunchMod);
   } catch {
-    const scopeDir = path.dirname(applyScopeFile());
+    const scopeDir = path.dirname(rootScriptFile("apply-scope"));
     const browserLaunchMod = await import(/* webpackIgnore: true */ pathToFileURL(path.join(scopeDir, "lib/browser-launch.mjs")).href) as {
       launchCareerOpsBrowser: (options?: ApplyLaunch) => Promise<Browser>;
     };
     ({ launchCareerOpsBrowser } = browserLaunchMod);
   }
-  let nb: Browser;
   try {
-    nb = await launchCareerOpsBrowser({
+    return await launchCareerOpsBrowser({
       ...HEADED_APPLY_LAUNCH,
       purpose: HEADED_APPLY_LAUNCH.purpose || "public-navigation",
       visible: HEADED_APPLY_LAUNCH.visible ?? true,
       headless: HEADED_APPLY_LAUNCH.headless ?? false,
     });
   } catch (err) {
-    throw new Error(
-      `The apply feature needs Orgo Playwright on hermes-desktop (profile talent). ${(err as Error)?.message || err}`,
-    );
+    throw new Error(launchErrorMessage(err));
   }
-  globalThis.__coHeadedBrowser = nb;
-  return nb;
-}
-
-/** Close the headed Chrome once no sessions have been active for a while, so we
- *  don't leak a browser process. Re-armed on every prune/close; cancelled on open. */
-function scheduleIdleClose() {
-  if (globalThis.__coIdleTimer) clearTimeout(globalThis.__coIdleTimer);
-  globalThis.__coIdleTimer = setTimeout(() => {
-    if (SESSIONS.size === 0) {
-      const b = globalThis.__coHeadedBrowser;
-      globalThis.__coHeadedBrowser = undefined;
-      void b?.close().catch(() => {});
-    }
-  }, 5 * 60_000);
 }
 
 function prune() {
   const now = Date.now();
-  for (const [id, s] of SESSIONS) if (now - s.createdAt > 15 * 60_000) void closeSession(id);
+  for (const [id, s] of SESSIONS) if (now >= s.expiresAt) void closeSession(id);
+}
+
+/** Warn the user ahead of the browser closing at ttlS. */
+function sessionExpiryIssue(s: Session): ApplyIssue | null {
+  if (!s.expiresAt) return null;
+  const left = s.expiresAt - Date.now();
+  if (left > SESSION_CLOSE_WARNING_MS) return null;
+  return { level: "warn", code: "session-expiring", message: "This application session closes in under 5 minutes. Finish now or reopen the form before then." };
 }
 
 /** Bounded scroll pass to trigger lazy/virtualized forms that only render their
@@ -264,7 +257,7 @@ async function nudgeScroll(page: Page): Promise<void> {
   await page.evaluate(() => window.scrollTo(0, 0)).catch(() => {});
 }
 
-type OpenedApplySession = { id: string; title: string; fields: ApplyField[]; shots: string[]; issues: ApplyIssue[]; needsDrive?: boolean };
+type OpenedApplySession = { id: string; title: string; fields: ApplyField[]; shots: string[]; issues: ApplyIssue[]; expiresAt: number; needsDrive?: boolean };
 type UnsupportedApplySession = { unsupported: { vendor: string; label: string; postingUrl: string }; message: string };
 
 export async function openSession(url: string, cliId?: string, forceAgent?: boolean, noApplyBtn?: boolean): Promise<OpenedApplySession | UnsupportedApplySession> {
@@ -280,15 +273,26 @@ export async function openSession(url: string, cliId?: string, forceAgent?: bool
   // never reaches Playwright at all.
   await assertSafeApplyUrl(url);
   prune();
-  if (globalThis.__coIdleTimer) clearTimeout(globalThis.__coIdleTimer); // someone's active
-  const browser = await headedBrowser();
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const openedAt = Date.now();
+  const expiresAt = openedAt + SESSION_TTL_MS;
+  const browser = await launchHeadedBrowser();
+  let context: BrowserContext;
+  try {
+    context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  } catch (e) {
+    await browser.close().catch(() => {});
+    throw e;
+  }
+  /** One browser per application: closing the session closes its window. */
+  const closeBrowser = async () => {
+    await context.close().catch(() => {});
+    await browser.close().catch(() => {});
+  };
   await installApplyEgressGuard(context);
   context.setDefaultTimeout(8000); // no single action hangs the whole open/fill
   const page = await context.newPage();
   const abort = async (msg: string): Promise<never> => {
-    await context.close().catch(() => {});
-    if (SESSIONS.size === 0) scheduleIdleClose();
+    await closeBrowser();
     throw new Error(msg);
   };
   // The first of these URLs that is a refused host (Workday, iCIMS, UKG or
@@ -298,8 +302,7 @@ export async function openSession(url: string, cliId?: string, forceAgent?: bool
     for (const href of hrefs) {
       const hit = await unsupportedInAppAts(href, { handoffHosts });
       if (!hit) continue;
-      await context.close().catch(() => {});
-      if (SESSIONS.size === 0) scheduleIdleClose();
+      await closeBrowser();
       return { unsupported: hit, message: unsupportedAtsMessage(hit, true) };
     }
     return null;
@@ -321,16 +324,14 @@ export async function openSession(url: string, cliId?: string, forceAgent?: bool
   try {
     resp = await gotoResilient(page, url);
   } catch (e) {
-    await context.close().catch(() => {});
-    if (SESSIONS.size === 0) scheduleIdleClose();
+    await closeBrowser();
     throw e;
   }
   // A career page can redirect onto a blocked portal. Close before scroll,
   // screenshots, or the Apply click that opens a second window.
   const landedAts = await unsupportedInAppAts(page.url(), { handoffHosts });
   if (landedAts) {
-    await context.close().catch(() => {});
-    if (SESSIONS.size === 0) scheduleIdleClose();
+    await closeBrowser();
     return { unsupported: landedAts, message: unsupportedAtsMessage(landedAts, true) };
   }
   await snap(); // first paint
@@ -348,8 +349,7 @@ export async function openSession(url: string, cliId?: string, forceAgent?: bool
   await dropNewTabs(page); // make any "Apply" link/popup navigate in OUR tab
   const settledAts = await unsupportedInAppAts(page.url(), { handoffHosts });
   if (settledAts) {
-    await context.close().catch(() => {});
-    if (SESSIONS.size === 0) scheduleIdleClose();
+    await closeBrowser();
     return { unsupported: settledAts, message: unsupportedAtsMessage(settledAts, true) };
   }
   await snap(); // settled
@@ -383,8 +383,7 @@ export async function openSession(url: string, cliId?: string, forceAgent?: bool
     // instead of following it or handing the page to the drive agent.
     if (trigger && typeof trigger === "object" && "blocked" in trigger) {
       const hit = await unsupportedInAppAts(trigger.blocked, { handoffHosts });
-      await context.close().catch(() => {});
-      if (SESSIONS.size === 0) scheduleIdleClose();
+      await closeBrowser();
       if (hit) return { unsupported: hit, message: unsupportedAtsMessage(hit, true) };
     } else if (trigger && typeof trigger === "object" && "followed" in trigger) {
       await Promise.race(page.frames().map((f) => f.waitForSelector(formSel, { timeout: 6_000 }).catch(() => null))).catch(() => {});
@@ -394,8 +393,7 @@ export async function openSession(url: string, cliId?: string, forceAgent?: bool
       const lateUrl = await blockedAfterAction(page, trigger.followed, false, handoffHosts);
       const lateAts = lateUrl ? await unsupportedInAppAts(lateUrl, { handoffHosts }) : null;
       if (lateAts) {
-        await context.close().catch(() => {});
-        if (SESSIONS.size === 0) scheduleIdleClose();
+        await closeBrowser();
         return { unsupported: lateAts, message: unsupportedAtsMessage(lateAts, true) };
       }
       ({ frame, form } = await pickFormFrame(page));
@@ -456,8 +454,8 @@ export async function openSession(url: string, cliId?: string, forceAgent?: bool
     if (cliId && why.code === "no-form") {
       const id = `apply-${crypto.randomUUID()}`;
       const title = form.title || (await page.title().catch(() => "")) || "Application";
-      SESSIONS.set(id, { id, url, title, fields: [], context, page, frame, createdAt: Date.now(), formShot: shots[shots.length - 1], handoffHosts });
-      return { id, title, fields: [], shots, issues: [], needsDrive: true };
+      SESSIONS.set(id, { id, url, title, fields: [], context, page, frame, createdAt: openedAt, expiresAt, browser, formShot: shots[shots.length - 1], handoffHosts });
+      return { id, title, fields: [], shots, issues: [], expiresAt, needsDrive: true };
     }
     return abort(why.message);
   }
@@ -485,8 +483,8 @@ export async function openSession(url: string, cliId?: string, forceAgent?: bool
   if (unlabeled > 0) issues.push({ level: "warn", code: "unlabeled-fields", message: `${unlabeled} field${unlabeled > 1 ? "s" : ""} couldn't be labelled cleanly — double-check ${unlabeled > 1 ? "them" : "it"} before submitting.` });
 
   const id = `apply-${crypto.randomUUID()}`;
-  SESSIONS.set(id, { id, url, title: form.title, fields: form.fields, context, page, frame, createdAt: Date.now(), formShot: shots[shots.length - 1], handoffHosts });
-  return { id, title: form.title, fields: form.fields, shots, issues };
+  SESSIONS.set(id, { id, url, title: form.title, fields: form.fields, context, page, frame, createdAt: openedAt, expiresAt, browser, formShot: shots[shots.length - 1], handoffHosts });
+  return { id, title: form.title, fields: form.fields, shots, issues, expiresAt };
 }
 
 export function getSession(id: string): Session | undefined {
@@ -580,14 +578,17 @@ export async function finalizeDrivenSession(id: string, cliId?: string): Promise
   if (agentRefused) issues.push({ level: "warn", code: "ai-interpret-refused", message: `AI couldn't read this form's fields: ${agentRefused}` });
   const cap = await captchaWarning(s.page);
   if (cap) issues.push(cap);
+  const expiry = sessionExpiryIssue(s);
+  if (expiry) issues.push(expiry);
   return { title: s.title, fields: s.fields, issues };
 }
 
 export async function closeSession(id: string): Promise<void> {
   const s = SESSIONS.get(id);
   SESSIONS.delete(id);
-  await s?.context.close().catch(() => {});
-  if (SESSIONS.size === 0) scheduleIdleClose();
+  if (!s) return;
+  await s.context.close().catch(() => {});
+  await s.browser?.close().catch(() => {});
 }
 
 export type FillStep = { fieldId: string; label: string; ok: boolean; thumb?: string };
@@ -799,6 +800,8 @@ export async function fillSession(
   const issues = await verifyFill(s.frame, fieldsMeta, readbackAnswers ?? answers).catch(() => [
     { level: "warn" as const, code: "fill-unverified", message: "Couldn't read the form back, so it is not counted as pre-filled." },
   ] as ApplyIssue[]);
+  const expiry = sessionExpiryIssue(s);
+  if (expiry) issues.push(expiry);
   return { steps, navigated: endPath !== startPath, issues };
 }
 

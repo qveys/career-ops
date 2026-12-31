@@ -17,7 +17,7 @@ const root = join(here, "..", "..", "..");
 register(
   `data:text/javascript,${encodeURIComponent(`
     export async function resolve(specifier, context, nextResolve) {
-      if (specifier === "playwright-core") {
+      if (specifier === "playwright-core" || (specifier.endsWith("/lib/browser-launch.mjs") && (context.parentURL || "").includes("/web/src/lib/apply/session"))) {
         return { url: ${JSON.stringify(stubUrl)}, shortCircuit: true };
       }
       return nextResolve(specifier, context);
@@ -235,7 +235,7 @@ function careerPageLandingOn(landsOn, closed, onGoto) {
     locator: () => ({ first: () => none, evaluateAll: async () => [] }),
     getByRole: () => none,
   };
-  return { isConnected: () => false, newContext: async () => context };
+  return { isConnected: () => false, newContext: async () => context, close: async () => {} };
 }
 
 describe("the host list is read once per Apply session", { concurrency: 1 }, () => {
@@ -325,7 +325,7 @@ function careerPageMovingOnScroll(movesTo, closed, fields = APPLICATION_FIELDS, 
     locator: () => ({ first: () => none, evaluateAll: async () => [] }),
     getByRole: () => none,
   };
-  return { isConnected: () => false, newContext: async () => context };
+  return { isConnected: () => false, newContext: async () => context, close: async () => {} };
 }
 
 describe("the final host check before a session is kept", { concurrency: 1 }, () => {
@@ -450,7 +450,7 @@ function careerPageEmbedding(frameUrl, closed, { pageFields = [], frameFields = 
     locator: () => ({ first: () => none, evaluateAll: async () => [] }),
     getByRole: () => none,
   };
-  return { isConnected: () => false, newContext: async () => context };
+  return { isConnected: () => false, newContext: async () => context, close: async () => {} };
 }
 
 describe("a form embedded from another host", { concurrency: 1 }, () => {

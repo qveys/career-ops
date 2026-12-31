@@ -36,6 +36,8 @@ type ApplyCtx = {
   blockedAts: { message: string; postingUrl: string; checklistHref: string } | null;
   /** True when a tailored CV file was resolved for this application. */
   cvAttached: boolean;
+  /** Epoch ms when the Orgo browser (and this session) closes. */
+  expiresAt: number | null;
   open: (url: string, opts?: { prefill?: boolean; company?: string; n?: string; from?: string }) => Promise<void>;
   prefill: () => Promise<void>;
   setAnswer: (idOrLabel: string, value: string) => void;
@@ -84,6 +86,7 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
   const [error, setError] = useState("");
   const [blockedAts, setBlockedAts] = useState<ApplyCtx["blockedAts"]>(null);
   const [cvAttached, setCvAttached] = useState(false);
+  const [expiresAt, setExpiresAt] = useState<number | null>(null);
   const t = useT();
   const tRef = useRef(t);
   useEffect(() => {
@@ -216,6 +219,7 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
     setDriveSteps([]);
     setBlockedAts(null);
     setCvAttached(false);
+    setExpiresAt(null);
     setUrl(u);
     setCompany(opts?.company ?? "");
     companyRef.current = opts?.company ?? "";
@@ -252,6 +256,7 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
       setTitle(d.title);
       setShots(d.shots ?? []);
       setCvAttached(!!d.cvAttached);
+      setExpiresAt(typeof d.expiresAt === "number" ? d.expiresAt : null);
       pendingPrefill.current = !!opts?.prefill;
       if (d.needsDrive) {
         // The form is behind navigation → the agent drives to reach it, streamed.
@@ -490,12 +495,13 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
     setDriveSteps([]);
     setBlockedAts(null);
     setCvAttached(false);
+    setExpiresAt(null);
     setError("");
   }, []);
 
   const value = useMemo(
-    () => ({ status, url, title, company, n, from, fields, answers, meta, steps, shots, prefillLog, issues, driveSteps, error, blockedAts, cvAttached, open, prefill, setAnswer, fill, agentFill, reset }),
-    [status, url, title, company, n, from, fields, answers, meta, steps, shots, prefillLog, issues, driveSteps, error, blockedAts, cvAttached, open, prefill, setAnswer, fill, agentFill, reset],
+    () => ({ status, url, title, company, n, from, fields, answers, meta, steps, shots, prefillLog, issues, driveSteps, error, blockedAts, cvAttached, expiresAt, open, prefill, setAnswer, fill, agentFill, reset }),
+    [status, url, title, company, n, from, fields, answers, meta, steps, shots, prefillLog, issues, driveSteps, error, blockedAts, cvAttached, expiresAt, open, prefill, setAnswer, fill, agentFill, reset],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

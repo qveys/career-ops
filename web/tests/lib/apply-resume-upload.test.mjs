@@ -40,7 +40,11 @@ async function withSession(frame, page, fn) {
 }
 
 for (const exactFails of [false, true]) {
-  test(`CV upload ${exactFails ? "failure never targets another file field" : "uses the tagged resume input"}`, async () => {
+  test(`CV upload ${exactFails ? "failure never targets another file field" : "uses the tagged resume input"}`, async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "apply-upload-tagged-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const cv = join(root, "cv.pdf");
+    writeFileSync(cv, "%PDF-1.4\nfictional fixture\n");
     const uploads = [];
     const frame = {
       url: () => "about:blank",
@@ -54,8 +58,14 @@ for (const exactFails of [false, true]) {
       evaluate: async () => ({ mismatches: [], requiredEmpty: [], valErrors: [] }),
     };
     const page = { screenshot: async () => Buffer.from("fixture"), frames: () => [frame] };
-    const result = await withSession(frame, page, (id) => fillSession(id, {}, [cover, resume], "/fixture/cv.pdf"));
-    assert.deepEqual(uploads, exactFails ? [] : [{ selector: '[data-co-field="resume"]', file: "/fixture/cv.pdf" }]);
+    const result = await withSession(frame, page, (id) => fillSession(id, {}, [cover, resume], cv));
+    assert.equal(uploads.length, exactFails ? 0 : 1);
+    if (!exactFails) {
+      assert.equal(uploads[0].selector, '[data-co-field="resume"]');
+      assert.equal(uploads[0].file.name, "cv.pdf");
+      assert.equal(uploads[0].file.mimeType, "application/pdf");
+      assert.equal(uploads[0].file.buffer.toString(), "%PDF-1.4\nfictional fixture\n");
+    }
     assert.equal(result.steps.length, 1);
     assert.equal(result.steps[0].fieldId, "resume");
     assert.equal(result.steps[0].ok, !exactFails);
@@ -92,7 +102,11 @@ test("CV upload carries the display name and leaves the file on disk as it was",
   assert.equal(readFileSync(onDisk, "utf8"), bytes);
 });
 
-test("CV upload without a display name still sends the path", async () => {
+test("CV upload without a display name sends the basename and bytes, never a path", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "apply-upload-plain-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cv = join(root, "cv-jane.pdf");
+  writeFileSync(cv, "%PDF-1.4\nplain fixture\n");
   const uploads = [];
   const frame = {
     url: () => "about:blank",
@@ -103,8 +117,12 @@ test("CV upload without a display name still sends the path", async () => {
     evaluate: async () => ({ mismatches: [], requiredEmpty: [], valErrors: [] }),
   };
   const page = { screenshot: async () => Buffer.from("fixture"), frames: () => [frame] };
-  await withSession(frame, page, (id) => fillSession(id, {}, [resume], "/fixture/cv.pdf"));
-  assert.deepEqual(uploads, ["/fixture/cv.pdf"]);
+  await withSession(frame, page, (id) => fillSession(id, {}, [resume], cv));
+  assert.equal(uploads.length, 1);
+  assert.equal(typeof uploads[0], "object");
+  assert.equal(uploads[0].name, "cv-jane.pdf");
+  assert.equal(uploads[0].mimeType, "application/pdf");
+  assert.equal(uploads[0].buffer.toString(), "%PDF-1.4\nplain fixture\n");
 });
 
 // Opt-in browser proof: only local DOM and disposable documents; no ATS or CLI.

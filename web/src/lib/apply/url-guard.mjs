@@ -126,9 +126,11 @@ function httpUrlForGuard(url) {
  *
  * It does NOT see redirect hops: Playwright calls a route handler only for the
  * first URL of a redirected request, so a page that answered 302 into private
- * space got through it (GHSA-wwfx). Those hops are refused by the egress filter
- * session.ts launches the browser with (lib/egress-proxy.mjs), which sees every
- * connection the browser opens.
+ * space got through it (GHSA-wwfx). Those hops are out of reach of the local
+ * egress proxy (it listens in the agent container and the Orgo Chrome on
+ * hermes-desktop cannot reach it); the Orgo desktop firewall blocks private
+ * networks for that browser instead. This structural route guard stays in
+ * place for the pages the apply flow opens.
  *
  * Playwright does not send WebSocket handshakes through `context.route()`.
  * Close without `connectToServer` when the guard refuses the host. An allowed

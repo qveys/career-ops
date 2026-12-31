@@ -118,12 +118,12 @@ function tableResolver(table) {
     'upskill.mjs'];
   // `import('playwright').Page` in a JSDoc type is not a runtime import.
   const bare = /from\s+['"]playwright['"]|import\(\s*['"]playwright['"]\s*\)(?!\.)/;
-  const hardened = /['"]\.\/lib\/hardened-chromium\.mjs['"]/;
+  const orgo = /['"]\.\/lib\/browser-launch\.mjs['"]/;
   const offenders = sites.filter((f) => {
     const src = readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
-    return bare.test(src) || !hardened.test(src);
+    return bare.test(src) || !orgo.test(src);
   });
-  check(offenders.length === 0, 'every launch site for third-party pages imports chromium from lib/hardened-chromium.mjs',
+  check(offenders.length === 0, 'every launch site for third-party pages goes through Orgo (lib/browser-launch.mjs)',
     `still on bare playwright: ${offenders.join(', ')}`);
 
   // A launch site added later must join the list above (scan-topdev.mjs came
@@ -148,13 +148,15 @@ function tableResolver(table) {
   check(unlisted.length === 0, 'no browser launch on bare playwright outside the local-only renderers',
     `add to the list and import lib/hardened-chromium.mjs: ${unlisted.join(', ')}`);
 
-  // The dashboard's apply session uses playwright-core from web/, so it puts the
-  // same filter on its two launches (system Chrome, then the bundled fallback).
+  // The dashboard's apply session runs in Orgo Chrome on hermes-desktop, where
+  // the local egress proxy is unreachable (the Orgo firewall blocks private
+  // networks for that browser). It keeps the route guard and does not try to
+  // wire the proxy back in.
   const session = readFileSync(new URL('../web/src/lib/apply/session.ts', import.meta.url), 'utf8');
-  const launches = session.match(/chromium\.launch\([^)]*\)/g) ?? [];
-  check(launches.length === 2 && launches.every((l) => l.startsWith('chromium.launch(await withEgressFilter('))
-    && /rootScriptFile\("lib\/egress-proxy"\)/.test(session),
-  'the apply session launches both of its browsers through the egress filter', JSON.stringify(launches));
+  check(session.includes('installApplyEgressGuard(context)'),
+    'the apply session keeps its route-level egress guard');
+  check(!/\bwithEgressFilter\b|\begress-proxy\b/.test(session),
+    'the apply session does not re-wire the unreachable local egress proxy');
 }
 
 // ── the proxy itself, without a browser ─────────────────────────────────────

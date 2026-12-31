@@ -12,7 +12,7 @@ Work only inside this checkout. Run `node apply-scope.mjs root` and read or sear
 
 Do not search the home directory. Do not grep or open another career-ops install.
 
-Open the form in a Playwright browser this project launches on hermes-desktop via Orgo. Run `node apply-scope.mjs launch-options`, then `import { launchCareerOpsBrowser } from './lib/browser-launch.mjs'` and pass that object to `launchCareerOpsBrowser(...)`. Do not call `chromium.launch`, `chromium.connect` or `connectOverCDP`. Do not read `DevToolsActivePort`. Do not pass a remote-debugging port or a Chrome user-data directory. No local Chrome fallback.
+Open the form in a Playwright browser this project launches on hermes-desktop via Orgo. Run `node apply-scope.mjs launch-options`, then `import { launchCareerOpsBrowser } from './lib/browser-launch.mjs'` and pass that object to `launchCareerOpsBrowser(...)`. Do not call `chromium.launch`, `chromium.connect` or `connectOverCDP`. Do not read `DevToolsActivePort`. Do not pass a remote-debugging port or a Chrome user-data directory. No local Chrome fallback. The local egress proxy is not wired into this browser (unreachable from Orgo Chrome; the Orgo desktop firewall blocks private networks for it); keep the route-level `installApplyEgressGuard` and do not reconnect the proxy.
 
 If Playwright is not available, ask the candidate to paste the questions or share a screenshot.
 
