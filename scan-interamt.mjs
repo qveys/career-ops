@@ -41,7 +41,7 @@ import { exitIfEveryTargetFailed } from './lib/scan-exit.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { scanHistoryDataLines } from './lib/scan-history-columns.mjs';
-import { browserLaunchOptions } from './lib/browser-launch.mjs';
+import { browserLaunchOptions, launchCareerOpsBrowser} from './lib/browser-launch.mjs';
 
 // ── Config ───────────────────────────────────────────────────────────
 
@@ -344,10 +344,12 @@ async function main() {
   // blacklist, location or date skip that is meant to be revisited later.
   const handledThisRun = new Set();
 
-  const browser = await chromium.launch(browserLaunchOptions(
-    { headless: true },
-    { projectRoot: SCAN_DATA_ROOT, processEnv: BROWSER_PROCESS_ENV },
-  ));
+  const browser = await launchCareerOpsBrowser({
+    headless: true,
+    purpose: 'public-navigation',
+    projectRoot: SCAN_DATA_ROOT,
+    processEnv: BROWSER_PROCESS_ENV,
+  });
   // Context and page are created inside the try, so a setup that fails still
   // reaches the finally that closes the browser: the runner sets
   // process.exitCode rather than calling process.exit(), and an open browser

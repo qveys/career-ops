@@ -30,7 +30,7 @@ import { parseOutputLanguage } from './profile-language.mjs';
 import {
   normalizedTrackerScore, parseScoreSummary, slugifyCompany, tsvSafe,
 } from './lib/tracker-addition.mjs';
-import { browserLaunchOptions, snapshotBrowserProcessEnv } from './lib/browser-launch.mjs';
+import { browserLaunchOptions, snapshotBrowserProcessEnv, launchCareerOpsBrowser} from './lib/browser-launch.mjs';
 const execFileAsync = promisify(execFile);
 const BROWSER_PROCESS_ENV = snapshotBrowserProcessEnv();
 try {
@@ -636,10 +636,12 @@ async function main() {
     return;
   }
   console.log(`Found ${pendingIndices.length} pending offers.`);
-  const browser = await chromium.launch(browserLaunchOptions(
-    { headless: true },
-    { projectRoot: DATA_ROOT, processEnv: BROWSER_PROCESS_ENV },
-  ));
+  const browser = await launchCareerOpsBrowser({
+    headless: true,
+    purpose: 'public-navigation',
+    projectRoot: DATA_ROOT,
+    processEnv: BROWSER_PROCESS_ENV,
+  });
   
   const results = await processPipelineBatch(pendingIndices, CONCURRENCY, (lineIdx, runIdx) => {
     return processOffer(browser, pipelineLines[lineIdx], runIdx);

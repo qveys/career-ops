@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { chromium, type Browser, type BrowserContext, type Page, type Frame, type Response } from "playwright-core";
+import { type Browser, type BrowserContext, type Page, type Frame, type Response } from "playwright-core";
 import { resolveCodeRoot, resolveRootScript } from "@/lib/core/code-root.mjs";
 import { extractForm, type ApplyField, type ExtractedForm } from "./extract";
 import { parseGreenhouse, fetchGreenhouseSchema } from "./greenhouse";
@@ -18,7 +18,14 @@ import { assertSafeApplyUrl, installApplyEgressGuard, isUnsafeApplyUrlError, isB
 import { unsupportedAtsMessage, unsupportedInAppAts } from "./unsupported-ats.mjs";
 import { readHandoffHosts } from "./handoff-hosts.mjs";
 
-type ApplyLaunch = { headless?: boolean; channel?: string; args?: string[] };
+type ApplyLaunch = {
+  headless?: boolean;
+  visible?: boolean;
+  purpose?: "public-navigation" | "local-render";
+  profile?: string;
+  ttlS?: number;
+  timeout?: number;
+};
 
 /** A core script (`apply-scope`, `lib/egress-proxy`) by its root-relative name. */
 function rootScriptFile(name: string): string {
@@ -197,18 +204,33 @@ const SESSIONS: Map<string, Session> = (globalThis.__coApplySessions ??= new Map
 async function headedBrowser(): Promise<Browser> {
   const b = globalThis.__coHeadedBrowser;
   if (b && b.isConnected()) return b;
-  const { HEADED_APPLY_LAUNCH, BUNDLED_HEADED_LAUNCH } = await applyLaunch();
+  const { HEADED_APPLY_LAUNCH } = await applyLaunch();
+  // Prefer the checkout's shared Orgo launcher; fall back to resolving from apply-scope's sibling.
+  let launchCareerOpsBrowser: (options?: ApplyLaunch) => Promise<Browser>;
+  try {
+    const browserLaunchMod = await import(/* webpackIgnore: true */ pathToFileURL(resolveRootScript(resolveCodeRoot(process.cwd(), process.env), "lib/browser-launch")).href) as {
+      launchCareerOpsBrowser: (options?: ApplyLaunch) => Promise<Browser>;
+    };
+    ({ launchCareerOpsBrowser } = browserLaunchMod);
+  } catch {
+    const scopeDir = path.dirname(applyScopeFile());
+    const browserLaunchMod = await import(/* webpackIgnore: true */ pathToFileURL(path.join(scopeDir, "lib/browser-launch.mjs")).href) as {
+      launchCareerOpsBrowser: (options?: ApplyLaunch) => Promise<Browser>;
+    };
+    ({ launchCareerOpsBrowser } = browserLaunchMod);
+  }
   let nb: Browser;
   try {
-    nb = await chromium.launch(await withEgressFilter(HEADED_APPLY_LAUNCH));
-  } catch {
-    // No system Google Chrome → fall back to Playwright's bundled Chromium if
-    // present; otherwise a clear, actionable error.
-    try {
-      nb = await chromium.launch(await withEgressFilter(BUNDLED_HEADED_LAUNCH));
-    } catch {
-      throw new Error("The apply feature needs Google Chrome. Install Chrome (or run: npx playwright install chromium) and try again.");
-    }
+    nb = await launchCareerOpsBrowser({
+      ...HEADED_APPLY_LAUNCH,
+      purpose: HEADED_APPLY_LAUNCH.purpose || "public-navigation",
+      visible: HEADED_APPLY_LAUNCH.visible ?? true,
+      headless: HEADED_APPLY_LAUNCH.headless ?? false,
+    });
+  } catch (err) {
+    throw new Error(
+      `The apply feature needs Orgo Playwright on hermes-desktop (profile talent). ${(err as Error)?.message || err}`,
+    );
   }
   globalThis.__coHeadedBrowser = nb;
   return nb;

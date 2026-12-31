@@ -12,7 +12,7 @@ Work only inside this checkout. Run `node apply-scope.mjs root` and read or sear
 
 Do not search the home directory. Do not grep or open another career-ops install.
 
-Open the form in a Playwright browser this project launches. Run `node apply-scope.mjs launch-options` and pass that object to `chromium.launch`. Do not call `chromium.connect` or `connectOverCDP`. Do not read `DevToolsActivePort`. Do not pass a remote-debugging port or a Chrome user-data directory.
+Open the form in a Playwright browser this project launches on hermes-desktop via Orgo. Run `node apply-scope.mjs launch-options`, then `import { launchCareerOpsBrowser } from './lib/browser-launch.mjs'` and pass that object to `launchCareerOpsBrowser(...)`. Do not call `chromium.launch`, `chromium.connect` or `connectOverCDP`. Do not read `DevToolsActivePort`. Do not pass a remote-debugging port or a Chrome user-data directory. No local Chrome fallback.
 
 If Playwright is not available, ask the candidate to paste the questions or share a screenshot.
 
@@ -175,7 +175,7 @@ Before drafting answers, read the matched report's Block G fixed-term finding an
 
 ## Step 1 — Detect the job
 
-**With Playwright:** Run `node apply-scope.mjs launch-options` and launch Chromium with that object. Open the posting URL in that browser. Snapshot that page. Read the title, the URL, and the visible content. Do not attach to a browser the candidate already has open. Do not read `DevToolsActivePort`.
+**With Playwright:** Run `node apply-scope.mjs launch-options` and launch via `launchCareerOpsBrowser` with that object (Orgo / hermes-desktop, profile `talent`). Open the posting URL in that browser. Snapshot that page. Read the title, the URL, and the visible content. Do not attach to a browser the candidate already has open. Do not read `DevToolsActivePort`. Do not fall back to a local Chrome.
 
 **Without Playwright:** Ask the candidate to:
 - Share a screenshot of the form (Read tool can read images)

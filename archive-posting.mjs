@@ -36,7 +36,7 @@ import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { detectNonContentMarker, MIN_ARCHIVE_CHARS } from './check-jd-archive.mjs';
-import { browserLaunchOptions } from './lib/browser-launch.mjs';
+import { browserLaunchOptions, launchCareerOpsBrowser} from './lib/browser-launch.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
@@ -596,8 +596,7 @@ async function main() {
     // Loaded here, after --help / --dry-run / a missing pipeline have already
     // returned. A static import made those paths wait on the browser package
     // and crash when it was not installed.
-    const { chromium } = await import('./lib/hardened-chromium.mjs');
-    const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
+    const browser = await launchCareerOpsBrowser({ headless: true, purpose: 'public-navigation' });
     try {
       for (const { url, company, role } of targets) {
         try {

@@ -120,7 +120,7 @@ const parseYaml = loadYaml;
 
 // ── Config ──────────────────────────────────────────────────────────
 import { resolveTrackerPath } from './path-resolver.mjs';
-import { browserLaunchOptions, snapshotBrowserProcessEnv } from './lib/browser-launch.mjs';
+import { browserLaunchOptions, snapshotBrowserProcessEnv, launchCareerOpsBrowser} from './lib/browser-launch.mjs';
 import { applyEntryResponseCap } from './lib/entry-response-cap.mjs';
 import { applyEntryTimeout } from './lib/entry-timeout.mjs';
 export { applyEntryResponseCap };
@@ -5164,31 +5164,22 @@ export async function verifyOffers(offers, { headedFallback = false, throttleBas
   let hadBrowserOffer = false;
   async function browserForOffer() {
     if (!browser) {
-      let chromium;
       try {
-        ({ chromium } = await loadPlaywright());
+        browser = await launchCareerOpsBrowser({
+          headless: true,
+          purpose: 'public-navigation',
+          projectRoot: DATA_ROOT,
+          processEnv: BROWSER_PROCESS_ENV,
+        });
       } catch (err) {
         throw new Error(
-          `--verify requires Playwright with Chromium (${playwrightInstallHint()}): ${err.message}`,
-          { cause: err },
-        );
-      }
-      try {
-        browser = await chromium.launch(
-          browserLaunchOptions(
-            { headless: true },
-            { projectRoot: DATA_ROOT, processEnv: BROWSER_PROCESS_ENV },
-          ),
-        );
-      } catch (err) {
-        throw new Error(
-          `--verify could not launch Chromium (${playwrightInstallHint()}, or re-run without --verify): ${err.message}`,
+          `--verify could not launch Orgo Chromium (${playwrightInstallHint()}, or re-run without --verify): ${err.message}`,
           { cause: err },
         );
       }
       page = await newLivenessPage(browser);
       await installLivenessRouteGuard(page);
-      headed = headedFallback ? createHeadedPageProvider(chromium, {
+      headed = headedFallback ? createHeadedPageProvider(null, {
         projectRoot: DATA_ROOT,
         processEnv: BROWSER_PROCESS_ENV,
       }) : null;

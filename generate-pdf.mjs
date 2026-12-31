@@ -93,7 +93,8 @@ import { isMainModule } from './lib/is-main-module.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { stripEmptyRenderedSections } from './cv-sections-core.mjs';
 import { PAGE_CSS_SIZE, PAGE_FORMATS, normalizePageFormat, pageFormatForCountry, resolvePageFormat } from './lib/page-format.mjs';
-import { browserLaunchOptions } from './lib/browser-launch.mjs';
+import { browserLaunchOptions, launchCareerOpsBrowser } from './lib/browser-launch.mjs';
+import { unwrapPandocLine } from './lib/cv-markdown.mjs';
 // The section-title table and its folding live in lib/cv-section-aliases.mjs, so
 // the cv.md checks read the same names this script renders. Re-exported for the
 // tests and callers that import them from here.
@@ -2576,9 +2577,13 @@ export async function inlineLocalFonts(html) {
 // Keep the PDF module's existing launch API while delegating the executable
 // choice to the same resolver every other browser-backed feature uses.
 export async function launchChromium(options = {}) {
-  const { chromium } = await import('playwright');
   const { projectRoot, ...launchOptions } = options;
-  return chromium.launch(browserLaunchOptions(launchOptions, { projectRoot, localContentOnly: true }));
+  return launchCareerOpsBrowser({
+    ...launchOptions,
+    localContentOnly: true,
+    purpose: 'local-render',
+    projectRoot,
+  });
 }
 
 /**
@@ -2727,8 +2732,8 @@ export function pdfRequestAllowed({ url, resourceType = '', isMainDocument = tru
 
 // The same rule as a second layer the page enforces itself, should the route
 // ever be bypassed: no frames, no plugin objects, local or inline assets only.
-export const RENDER_CSP = "default-src 'none'; img-src file: data:; font-src file: data:; "
-  + "style-src 'unsafe-inline' file: data:; frame-src 'none'; child-src 'none'; object-src 'none'; "
+export const RENDER_CSP = "default-src 'none'; img-src data:; font-src data:; "
+  + "style-src 'unsafe-inline' data:; frame-src 'none'; child-src 'none'; object-src 'none'; "
   + "base-uri 'none'; form-action 'none'";
 
 /** Put RENDER_CSP first in <head>, so it governs everything after it. */
@@ -2841,10 +2846,11 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
   html = await inlineLocalFonts(html);
   html = injectRenderCsp(html);
 
-  // Write HTML to a temp file in baseDir so page.goto() gives a file://
-  // origin that can load local images, fonts, and other resources.
-  const tmpHtmlPath = resolve(baseDir, `.career-ops-render-${randomUUID()}.html`);
+  // Orgo Chrome cannot read host files. Fonts are already data: URLs; keep the
+  // document self-contained and load it with setContent (purpose: local-render).
   const { writeFile, unlink } = await import('fs/promises');
+  const tmpHtmlPath = resolve(baseDir, `.career-ops-render-${randomUUID()}.html`);
+  // Keep a local copy for debugging/overflow inspection; the browser never reads it.
   await writeFile(tmpHtmlPath, html, 'utf-8');
 
   let page = null;
@@ -2855,7 +2861,7 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
     // cv.md, the job posting and the evaluation report, and postings are untrusted
     // input (AGENTS.md). With JS off an injected <script> cannot run; with
     // non-local requests aborted an injected <img src="https://…"> cannot beacon
-    // out. Local requests are narrowed by pdfRequestAllowed (GHSA-m426).
+    // out. Under Orgo, only data: assets are allowed (no host file:// reads).
     //
     // newContext(), not newPage(): javaScriptEnabled is a Playwright context
     // option with no per-page equivalent, and a fresh context per document also
@@ -2866,32 +2872,18 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
       ? await browser.newContext({ javaScriptEnabled: false })
       : null;
     page = context ? await context.newPage() : await browser.newPage();
-    const mainDocUrl = pathToFileURL(tmpHtmlPath).href;
     if (page.route) {
-      const scope = {
-        mainDocUrl,
-        baseDir: realpathSync(baseDir),
-        photoPath: configuredPhotoPath(workspaceProfilePath(opts.workspaceRoot)),
-      };
       await page.route('**/*', (route) => {
         const request = route.request();
-        // A test double may implement only url(); then the only file: request
-        // it can describe is the document itself.
-        const isMainDocument = typeof request.isNavigationRequest === 'function'
-          && typeof request.frame === 'function' && typeof page.mainFrame === 'function'
-          ? request.isNavigationRequest() && request.frame() === page.mainFrame()
-          : true;
-        const resourceType = typeof request.resourceType === 'function' ? request.resourceType() : '';
-        return pdfRequestAllowed({ url: request.url(), resourceType, isMainDocument }, scope)
-          ? route.continue()
-          : route.abort();
+        const url = request.url();
+        if (url.startsWith('data:')) return route.continue();
+        // about:blank / document bootstrap for setContent
+        if (url === 'about:blank' || url.startsWith('about:')) return route.continue();
+        return route.abort();
       });
     }
 
-    // Load from file:// so the page origin allows the CV's local images
-    await page.goto(mainDocUrl, {
-      waitUntil: 'load',
-    });
+    await page.setContent(html, { waitUntil: 'load' });
 
     // Wait for fonts and images to settle
     await page.evaluate(() => document.fonts.ready);

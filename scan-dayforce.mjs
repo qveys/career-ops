@@ -93,8 +93,8 @@ import { isMainModule } from './lib/is-main-module.mjs';
 import { htmlToText } from './providers/_html-to-text.mjs';
 import { decodeEntities } from './providers/_html-entities.mjs';
 import { BOT_CHALLENGE_PATTERNS } from './liveness-core.mjs';
-import { validateFlags } from './lib/cli-flags.mjs';
-import { browserLaunchOptions } from './lib/browser-launch.mjs';
+import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
+import { browserLaunchOptions, launchCareerOpsBrowser } from './lib/browser-launch.mjs';
 import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
 import { exitIfEveryTargetFailed } from './lib/scan-exit.mjs';
 
@@ -622,10 +622,12 @@ export async function scanBoard(page, boardCfg, filters = {}, { debug = false } 
  */
 export async function scanBoardWithRetry(boardCfg, filters, {
   debug = false,
-  launch = () => chromium.launch(browserLaunchOptions(
-    { headless: true },
-    { projectRoot: SCAN_DATA_ROOT, processEnv: BROWSER_PROCESS_ENV },
-  )),
+  launch = () => launchCareerOpsBrowser({
+    headless: true,
+    purpose: 'public-navigation',
+    projectRoot: SCAN_DATA_ROOT,
+    processEnv: BROWSER_PROCESS_ENV,
+  }),
   retryDelayMs = RETRY_DELAY_MS,
 } = {}) {
   let lastError = null;

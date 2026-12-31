@@ -43,7 +43,7 @@ import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { execFileSync } from 'child_process';
 import { createHash } from 'crypto';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
-import { browserLaunchOptions } from './lib/browser-launch.mjs';
+import { browserLaunchOptions, launchCareerOpsBrowser} from './lib/browser-launch.mjs';
 import { playwrightInstallHint } from './lib/playwright-install-hint.mjs';
 
 const USAGE = `Usage:
@@ -381,11 +381,10 @@ async function main() {
   let browser = null, page = null, headed = null;
   async function ensureBrowser() {
     if (browser) return;
-    const { chromium } = await import('./lib/hardened-chromium.mjs');
-    const launched = await chromium.launch(browserLaunchOptions({ headless: true }));
+    const launched = await launchCareerOpsBrowser({ headless: true, purpose: 'public-navigation' });
     try {
       page = await newLivenessPage(launched);
-      headed = noFallback ? null : createHeadedPageProvider(chromium);
+      headed = noFallback ? null : createHeadedPageProvider(null);
     } catch (err) {
       // Never leave a launched process behind when setup fails half way.
       await launched.close().catch(() => {});
