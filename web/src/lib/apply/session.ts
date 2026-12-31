@@ -230,13 +230,33 @@ async function launchHeadedBrowser(): Promise<Browser> {
       headless: HEADED_APPLY_LAUNCH.headless ?? false,
     });
   } catch (err) {
-    throw new Error(launchErrorMessage(err));
+    const wrapped = new Error(launchErrorMessage(err)) as Error & { code?: string };
+    const code = (err as { code?: unknown })?.code;
+    if (typeof code === "string") wrapped.code = code;
+    throw wrapped;
   }
 }
 
 function prune() {
   const now = Date.now();
   for (const [id, s] of SESSIONS) if (now >= s.expiresAt) void closeSession(id);
+}
+
+export type OpenApplySession = {
+  id: string;
+  title: string;
+  url: string;
+  createdAt: number;
+  expiresAt: number;
+};
+
+/** Applications whose browser still occupies one of Orgo's two session slots.
+ *  The browser is left untouched: the user may be finishing a form in it. */
+export function listOpenSessions(): OpenApplySession[] {
+  const now = Date.now();
+  return [...SESSIONS.values()]
+    .filter((s) => now < s.expiresAt)
+    .map(({ id, title, url, createdAt, expiresAt }) => ({ id, title, url, createdAt, expiresAt }));
 }
 
 /** Warn the user ahead of the browser closing at ttlS. */
@@ -276,215 +296,214 @@ export async function openSession(url: string, cliId?: string, forceAgent?: bool
   const openedAt = Date.now();
   const expiresAt = openedAt + SESSION_TTL_MS;
   const browser = await launchHeadedBrowser();
-  let context: BrowserContext;
-  try {
-    context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-  } catch (e) {
-    await browser.close().catch(() => {});
-    throw e;
-  }
+  let context: BrowserContext | undefined;
+  let browserClosed = false;
   /** One browser per application: closing the session closes its window. */
   const closeBrowser = async () => {
-    await context.close().catch(() => {});
+    if (browserClosed) return;
+    browserClosed = true;
+    if (context) await context.close().catch(() => {});
     await browser.close().catch(() => {});
   };
-  await installApplyEgressGuard(context);
-  context.setDefaultTimeout(8000); // no single action hangs the whole open/fill
-  const page = await context.newPage();
-  const abort = async (msg: string): Promise<never> => {
-    await closeBrowser();
-    throw new Error(msg);
-  };
-  // The first of these URLs that is a refused host (Workday, iCIMS, UKG or
-  // apply.handoff_hosts) closes this window and becomes the refusal panel.
-  // Used once the page or a frame of it may have moved since navigation.
-  const refuseAt = async (...hrefs: string[]): Promise<UnsupportedApplySession | null> => {
-    for (const href of hrefs) {
-      const hit = await unsupportedInAppAts(href, { handoffHosts });
-      if (!hit) continue;
-      await closeBrowser();
-      return { unsupported: hit, message: unsupportedAtsMessage(hit, true) };
-    }
-    return null;
-  };
-  // Capture the real form as we read it → a "behind the scenes" progress strip
-  // that proves we genuinely opened + parsed THEIR form (not magic). The last
-  // shot doubles as a subtle blurred backdrop behind the clean proxy.
-  const shots: string[] = [];
-  const snap = async () => {
-    try {
-      const b = await page.screenshot({ type: "jpeg", quality: 42 });
-      shots.push(`data:image/jpeg;base64,${b.toString("base64")}`);
-    } catch {
-      /* ignore */
-    }
-  };
-  // 1) Navigate (resilient) → cheapest hard-block check on the Response status.
-  let resp: Response | null;
   try {
+    context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const ctx = context;
+    await installApplyEgressGuard(ctx);
+    ctx.setDefaultTimeout(8000); // no single action hangs the whole open/fill
+    const page = await ctx.newPage();
+    const abort = async (msg: string): Promise<never> => {
+      await closeBrowser();
+      throw new Error(msg);
+    };
+    // The first of these URLs that is a refused host (Workday, iCIMS, UKG or
+    // apply.handoff_hosts) closes this window and becomes the refusal panel.
+    // Used once the page or a frame of it may have moved since navigation.
+    const refuseAt = async (...hrefs: string[]): Promise<UnsupportedApplySession | null> => {
+      for (const href of hrefs) {
+        const hit = await unsupportedInAppAts(href, { handoffHosts });
+        if (!hit) continue;
+        await closeBrowser();
+        return { unsupported: hit, message: unsupportedAtsMessage(hit, true) };
+      }
+      return null;
+    };
+    // Capture the real form as we read it → a "behind the scenes" progress strip
+    // that proves we genuinely opened + parsed THEIR form (not magic). The last
+    // shot doubles as a subtle blurred backdrop behind the clean proxy.
+    const shots: string[] = [];
+    const snap = async () => {
+      try {
+        const b = await page.screenshot({ type: "jpeg", quality: 42 });
+        shots.push(`data:image/jpeg;base64,${b.toString("base64")}`);
+      } catch {
+        /* ignore */
+      }
+    };
+    // 1) Navigate (resilient) → cheapest hard-block check on the Response status.
+    let resp: Response | null;
     resp = await gotoResilient(page, url);
+    // A career page can redirect onto a blocked portal. Close before scroll,
+    // screenshots, or the Apply click that opens a second window.
+    const landedAts = await unsupportedInAppAts(page.url(), { handoffHosts });
+    if (landedAts) {
+      await closeBrowser();
+      return { unsupported: landedAts, message: unsupportedAtsMessage(landedAts, true) };
+    }
+    await snap(); // first paint
+    const sBlock = statusBlock(resp?.status(), resp ? resp.headers() : {});
+    if (sBlock) return abort(sBlock.message);
+
+    // 2) Clear any cookie/consent overlay that hides the form (never a hard block).
+    const consentIssues = await dismissConsent(page);
+
+    // 3) Wait for real form controls to render (SPA hydrate) in ANY frame (embedded
+    //    forms), then settle. More reliable than a fixed sleep.
+    const formSel = 'form input, form textarea, input[type=file], [role=combobox], [class*="application-form" i], #application_form';
+    await Promise.race(page.frames().map((f) => f.waitForSelector(formSel, { timeout: 12_000 }).catch(() => null))).catch(() => {});
+    await page.waitForTimeout(1200);
+    await dropNewTabs(page); // make any "Apply" link/popup navigate in OUR tab
+    const settledAts = await unsupportedInAppAts(page.url(), { handoffHosts });
+    if (settledAts) {
+      await closeBrowser();
+      return { unsupported: settledAts, message: unsupportedAtsMessage(settledAts, true) };
+    }
+    await snap(); // settled
+
+    // 4) Extract from the richest frame; if nothing yet, try (a) a scroll pass to
+    //    trigger lazy/virtualized fields, then (b) clicking an "Apply" button (SPA;
+    //    never a submit) — re-settling and re-extracting after each.
+    let { frame, form } = await pickFormFrame(page);
+    // A form embedded from a refused host gets the refusal panel, even when it
+    // is a sign-in form (checked first, so it is not reported as a login wall).
+    const embeddedAts = await refuseAt(frame.url());
+    if (embeddedAts) return embeddedAts;
+    // A password box is a login wall. Stop before scroll, Apply clicks, or the
+    // agent, so nothing is typed into the password field.
+    if (formHasPassword(form)) return abort(LOGIN_WALL_MESSAGE);
+    // "no usable form yet" = 0 fields OR only non-application fields (e.g. a search
+    // box on a job-description page) — both should trigger the recovery, not just 0.
+    if (!looksLikeApplicationForm(form)) {
+      await nudgeScroll(page);
+      await page.waitForTimeout(400);
+      ({ frame, form } = await pickFormFrame(page));
+      // The scroll can move the page. A refused host gets its own panel, not
+      // the login-wall message its password field would otherwise trigger.
+      const moved = await refuseAt(page.url(), frame.url());
+      if (moved) return moved;
+      if (formHasPassword(form)) return abort(LOGIN_WALL_MESSAGE);
+    }
+    if (!noApplyBtn && !looksLikeApplicationForm(form)) {
+      const trigger = await tryApplyTrigger(page, handoffHosts);
+      // The Apply control points at Workday, iCIMS, or UKG. Close this window
+      // instead of following it or handing the page to the drive agent.
+      if (trigger && typeof trigger === "object" && "blocked" in trigger) {
+        const hit = await unsupportedInAppAts(trigger.blocked, { handoffHosts });
+        await closeBrowser();
+        if (hit) return { unsupported: hit, message: unsupportedAtsMessage(hit, true) };
+      } else if (trigger && typeof trigger === "object" && "followed" in trigger) {
+        await Promise.race(page.frames().map((f) => f.waitForSelector(formSel, { timeout: 6_000 }).catch(() => null))).catch(() => {});
+        await page.waitForTimeout(800);
+        await dropNewTabs(page);
+        await waitForBlankPopup(page, trigger.followed);
+        const lateUrl = await blockedAfterAction(page, trigger.followed, false, handoffHosts);
+        const lateAts = lateUrl ? await unsupportedInAppAts(lateUrl, { handoffHosts }) : null;
+        if (lateAts) {
+          await closeBrowser();
+          return { unsupported: lateAts, message: unsupportedAtsMessage(lateAts, true) };
+        }
+        ({ frame, form } = await pickFormFrame(page));
+        const followedAts = await refuseAt(page.url(), frame.url());
+        if (followedAts) return followedAts;
+        if (formHasPassword(form)) return abort(LOGIN_WALL_MESSAGE);
+        await snap();
+      }
+    }
+    // Recovering the form above (scroll, a second pickFormFrame) gives the page
+    // time to move on its own. Check where it is now, with the same list, before
+    // a usable form there is enriched, interpreted or registered: a refused host
+    // must not slip through just because it showed a form. The form's own frame
+    // is checked too: an unlisted page can embed a listed host's form, while an
+    // embedded form on an unlisted host stays supported.
+    const finalAts = await refuseAt(page.url(), frame.url());
+    if (finalAts) return finalAts;
+    await enrichFromAts(url, form.fields); // clean labels + real options for known ATS (Greenhouse)
+    await snap();
+
+    let aiInterpreted = false;
+    // Whether the user's CLI was actually LAUNCHED over the form, as reported by
+    // the interpreter. Kept apart from aiInterpreted: a launched agent can come
+    // back empty, and the fencing notice below is about the launch, not about the
+    // result. A missing CLI, an empty form or a fencing refusal never launched
+    // anything, so no notice is owed; a refusal carries its own reason instead.
+    let agentSpawned = false;
+    let agentRefused: string | undefined;
+    // Opt-in: ALWAYS interpret with AI (max robustness, ignores the deterministic
+    // result) — for users who'd rather pay tokens than risk a heuristic miss.
+    if (forceAgent && cliId) {
+      const aiFrame = await richestControlFrame(page);
+      // The agent reads this frame's controls, which may not be the form's frame.
+      const aiAts = await refuseAt(aiFrame.url());
+      if (aiAts) return aiAts;
+      const ai: AgentInterpretation = await interpretFormWithAgent(aiFrame, cliId, form.title || (await page.title().catch(() => ""))).catch(() => ({ fields: [] as ApplyField[], spawned: false }));
+      agentSpawned = ai.spawned;
+      agentRefused = ai.refused;
+      const aiFields = ai.fields;
+      if (aiFields.length) {
+        frame = aiFrame;
+        form = { ...form, fields: aiFields };
+        aiInterpreted = true;
+        await snap();
+      }
+    }
+
+    // 5) Deterministic extraction found no usable APPLICATION form. Classify WHY
+    //    first — then run the AGENTIC FALLBACK only for the genuinely AMBIGUOUS
+    //    "no-form" case (controls are present but our heuristics produced nothing).
+    //    A challenge/login/listing/expired/Workday page has no form to interpret,
+    //    so we abort directly with the right message (no wasted AI run).
+    if (!aiInterpreted && !looksLikeApplicationForm(form)) {
+      const why = await classifyEmpty(page, url, handoffHosts);
+      // Driveable (controls present, not a hard block) + we have an agent → KEEP the
+      // session open and hand off to the STREAMED drive route, so the user watches
+      // the agent reach the form live (/api/apply/drive). Otherwise abort.
+      if (cliId && why.code === "no-form") {
+        const id = `apply-${crypto.randomUUID()}`;
+        const title = form.title || (await page.title().catch(() => "")) || "Application";
+        SESSIONS.set(id, { id, url, title, fields: [], context: ctx, page, frame, createdAt: openedAt, expiresAt, browser, formShot: shots[shots.length - 1], handoffHosts });
+        return { id, title, fields: [], shots, issues: [], expiresAt, needsDrive: true };
+      }
+      return abort(why.message);
+    }
+
+    // 6) Soft issues the user should know about — surfaced, never silent.
+    const [cap, multi] = await Promise.all([captchaWarning(page), multiStepInfo(page)]);
+    const unlabeled = form.fields.filter((f) => !(f.label || "").trim()).length;
+    const issues: ApplyIssue[] = [...consentIssues];
+    if (cap) issues.push(cap);
+    if (multi) issues.push(multi);
+    if (aiInterpreted) issues.push({ level: "info", code: "ai-interpreted", message: "This form had an uncommon layout, so AI read its fields live — give them an extra check before submitting." });
+    // interpretFormWithAgent just ran the user's chosen CLI over this form. If that
+    // runtime has no verified fencing mechanism it read the page with its default
+    // access, and the user should know — agent-interpret.ts has no stream of its
+    // own, so the notice belongs here, where its callers already surface soft
+    // issues (#2507). warn, not info: this is "proceeded, but look". Keyed on the
+    // LAUNCH the interpreter reports, not on aiInterpreted: an empty
+    // interpretation still ran the agent, and an interpreter that never launched
+    // it (no CLI, no controls, refused argv) owes no warning.
+    const interpretFencing = agentSpawned && cliId ? fencingReport({ cliId, cliName: resolveCli(cliId)?.spec.name ?? cliId, capabilities: CAPS.localReadOnly }) : null;
+    if (interpretFencing?.notice) issues.push({ level: "warn", code: "cli-unfenced", message: interpretFencing.notice });
+    // The fencing check refused to start the interpreter (#2507). Say why rather
+    // than leave the user with fields the fallback never got to read.
+    if (agentRefused) issues.push({ level: "warn", code: "ai-interpret-refused", message: `AI couldn't read this form's fields: ${agentRefused}` });
+    if (unlabeled > 0) issues.push({ level: "warn", code: "unlabeled-fields", message: `${unlabeled} field${unlabeled > 1 ? "s" : ""} couldn't be labelled cleanly — double-check ${unlabeled > 1 ? "them" : "it"} before submitting.` });
+
+    const id = `apply-${crypto.randomUUID()}`;
+    SESSIONS.set(id, { id, url, title: form.title, fields: form.fields, context: ctx, page, frame, createdAt: openedAt, expiresAt, browser, formShot: shots[shots.length - 1], handoffHosts });
+    return { id, title: form.title, fields: form.fields, shots, issues, expiresAt };
   } catch (e) {
     await closeBrowser();
     throw e;
   }
-  // A career page can redirect onto a blocked portal. Close before scroll,
-  // screenshots, or the Apply click that opens a second window.
-  const landedAts = await unsupportedInAppAts(page.url(), { handoffHosts });
-  if (landedAts) {
-    await closeBrowser();
-    return { unsupported: landedAts, message: unsupportedAtsMessage(landedAts, true) };
-  }
-  await snap(); // first paint
-  const sBlock = statusBlock(resp?.status(), resp ? resp.headers() : {});
-  if (sBlock) return abort(sBlock.message);
-
-  // 2) Clear any cookie/consent overlay that hides the form (never a hard block).
-  const consentIssues = await dismissConsent(page);
-
-  // 3) Wait for real form controls to render (SPA hydrate) in ANY frame (embedded
-  //    forms), then settle. More reliable than a fixed sleep.
-  const formSel = 'form input, form textarea, input[type=file], [role=combobox], [class*="application-form" i], #application_form';
-  await Promise.race(page.frames().map((f) => f.waitForSelector(formSel, { timeout: 12_000 }).catch(() => null))).catch(() => {});
-  await page.waitForTimeout(1200);
-  await dropNewTabs(page); // make any "Apply" link/popup navigate in OUR tab
-  const settledAts = await unsupportedInAppAts(page.url(), { handoffHosts });
-  if (settledAts) {
-    await closeBrowser();
-    return { unsupported: settledAts, message: unsupportedAtsMessage(settledAts, true) };
-  }
-  await snap(); // settled
-
-  // 4) Extract from the richest frame; if nothing yet, try (a) a scroll pass to
-  //    trigger lazy/virtualized fields, then (b) clicking an "Apply" button (SPA;
-  //    never a submit) — re-settling and re-extracting after each.
-  let { frame, form } = await pickFormFrame(page);
-  // A form embedded from a refused host gets the refusal panel, even when it
-  // is a sign-in form (checked first, so it is not reported as a login wall).
-  const embeddedAts = await refuseAt(frame.url());
-  if (embeddedAts) return embeddedAts;
-  // A password box is a login wall. Stop before scroll, Apply clicks, or the
-  // agent, so nothing is typed into the password field.
-  if (formHasPassword(form)) return abort(LOGIN_WALL_MESSAGE);
-  // "no usable form yet" = 0 fields OR only non-application fields (e.g. a search
-  // box on a job-description page) — both should trigger the recovery, not just 0.
-  if (!looksLikeApplicationForm(form)) {
-    await nudgeScroll(page);
-    await page.waitForTimeout(400);
-    ({ frame, form } = await pickFormFrame(page));
-    // The scroll can move the page. A refused host gets its own panel, not
-    // the login-wall message its password field would otherwise trigger.
-    const moved = await refuseAt(page.url(), frame.url());
-    if (moved) return moved;
-    if (formHasPassword(form)) return abort(LOGIN_WALL_MESSAGE);
-  }
-  if (!noApplyBtn && !looksLikeApplicationForm(form)) {
-    const trigger = await tryApplyTrigger(page, handoffHosts);
-    // The Apply control points at Workday, iCIMS, or UKG. Close this window
-    // instead of following it or handing the page to the drive agent.
-    if (trigger && typeof trigger === "object" && "blocked" in trigger) {
-      const hit = await unsupportedInAppAts(trigger.blocked, { handoffHosts });
-      await closeBrowser();
-      if (hit) return { unsupported: hit, message: unsupportedAtsMessage(hit, true) };
-    } else if (trigger && typeof trigger === "object" && "followed" in trigger) {
-      await Promise.race(page.frames().map((f) => f.waitForSelector(formSel, { timeout: 6_000 }).catch(() => null))).catch(() => {});
-      await page.waitForTimeout(800);
-      await dropNewTabs(page);
-      await waitForBlankPopup(page, trigger.followed);
-      const lateUrl = await blockedAfterAction(page, trigger.followed, false, handoffHosts);
-      const lateAts = lateUrl ? await unsupportedInAppAts(lateUrl, { handoffHosts }) : null;
-      if (lateAts) {
-        await closeBrowser();
-        return { unsupported: lateAts, message: unsupportedAtsMessage(lateAts, true) };
-      }
-      ({ frame, form } = await pickFormFrame(page));
-      const followedAts = await refuseAt(page.url(), frame.url());
-      if (followedAts) return followedAts;
-      if (formHasPassword(form)) return abort(LOGIN_WALL_MESSAGE);
-      await snap();
-    }
-  }
-  // Recovering the form above (scroll, a second pickFormFrame) gives the page
-  // time to move on its own. Check where it is now, with the same list, before
-  // a usable form there is enriched, interpreted or registered: a refused host
-  // must not slip through just because it showed a form. The form's own frame
-  // is checked too: an unlisted page can embed a listed host's form, while an
-  // embedded form on an unlisted host stays supported.
-  const finalAts = await refuseAt(page.url(), frame.url());
-  if (finalAts) return finalAts;
-  await enrichFromAts(url, form.fields); // clean labels + real options for known ATS (Greenhouse)
-  await snap();
-
-  let aiInterpreted = false;
-  // Whether the user's CLI was actually LAUNCHED over the form, as reported by
-  // the interpreter. Kept apart from aiInterpreted: a launched agent can come
-  // back empty, and the fencing notice below is about the launch, not about the
-  // result. A missing CLI, an empty form or a fencing refusal never launched
-  // anything, so no notice is owed; a refusal carries its own reason instead.
-  let agentSpawned = false;
-  let agentRefused: string | undefined;
-  // Opt-in: ALWAYS interpret with AI (max robustness, ignores the deterministic
-  // result) — for users who'd rather pay tokens than risk a heuristic miss.
-  if (forceAgent && cliId) {
-    const aiFrame = await richestControlFrame(page);
-    // The agent reads this frame's controls, which may not be the form's frame.
-    const aiAts = await refuseAt(aiFrame.url());
-    if (aiAts) return aiAts;
-    const ai: AgentInterpretation = await interpretFormWithAgent(aiFrame, cliId, form.title || (await page.title().catch(() => ""))).catch(() => ({ fields: [] as ApplyField[], spawned: false }));
-    agentSpawned = ai.spawned;
-    agentRefused = ai.refused;
-    const aiFields = ai.fields;
-    if (aiFields.length) {
-      frame = aiFrame;
-      form = { ...form, fields: aiFields };
-      aiInterpreted = true;
-      await snap();
-    }
-  }
-
-  // 5) Deterministic extraction found no usable APPLICATION form. Classify WHY
-  //    first — then run the AGENTIC FALLBACK only for the genuinely AMBIGUOUS
-  //    "no-form" case (controls are present but our heuristics produced nothing).
-  //    A challenge/login/listing/expired/Workday page has no form to interpret,
-  //    so we abort directly with the right message (no wasted AI run).
-  if (!aiInterpreted && !looksLikeApplicationForm(form)) {
-    const why = await classifyEmpty(page, url, handoffHosts);
-    // Driveable (controls present, not a hard block) + we have an agent → KEEP the
-    // session open and hand off to the STREAMED drive route, so the user watches
-    // the agent reach the form live (/api/apply/drive). Otherwise abort.
-    if (cliId && why.code === "no-form") {
-      const id = `apply-${crypto.randomUUID()}`;
-      const title = form.title || (await page.title().catch(() => "")) || "Application";
-      SESSIONS.set(id, { id, url, title, fields: [], context, page, frame, createdAt: openedAt, expiresAt, browser, formShot: shots[shots.length - 1], handoffHosts });
-      return { id, title, fields: [], shots, issues: [], expiresAt, needsDrive: true };
-    }
-    return abort(why.message);
-  }
-
-  // 6) Soft issues the user should know about — surfaced, never silent.
-  const [cap, multi] = await Promise.all([captchaWarning(page), multiStepInfo(page)]);
-  const unlabeled = form.fields.filter((f) => !(f.label || "").trim()).length;
-  const issues: ApplyIssue[] = [...consentIssues];
-  if (cap) issues.push(cap);
-  if (multi) issues.push(multi);
-  if (aiInterpreted) issues.push({ level: "info", code: "ai-interpreted", message: "This form had an uncommon layout, so AI read its fields live — give them an extra check before submitting." });
-  // interpretFormWithAgent just ran the user's chosen CLI over this form. If that
-  // runtime has no verified fencing mechanism it read the page with its default
-  // access, and the user should know — agent-interpret.ts has no stream of its
-  // own, so the notice belongs here, where its callers already surface soft
-  // issues (#2507). warn, not info: this is "proceeded, but look". Keyed on the
-  // LAUNCH the interpreter reports, not on aiInterpreted: an empty
-  // interpretation still ran the agent, and an interpreter that never launched
-  // it (no CLI, no controls, refused argv) owes no warning.
-  const interpretFencing = agentSpawned && cliId ? fencingReport({ cliId, cliName: resolveCli(cliId)?.spec.name ?? cliId, capabilities: CAPS.localReadOnly }) : null;
-  if (interpretFencing?.notice) issues.push({ level: "warn", code: "cli-unfenced", message: interpretFencing.notice });
-  // The fencing check refused to start the interpreter (#2507). Say why rather
-  // than leave the user with fields the fallback never got to read.
-  if (agentRefused) issues.push({ level: "warn", code: "ai-interpret-refused", message: `AI couldn't read this form's fields: ${agentRefused}` });
-  if (unlabeled > 0) issues.push({ level: "warn", code: "unlabeled-fields", message: `${unlabeled} field${unlabeled > 1 ? "s" : ""} couldn't be labelled cleanly — double-check ${unlabeled > 1 ? "them" : "it"} before submitting.` });
-
-  const id = `apply-${crypto.randomUUID()}`;
-  SESSIONS.set(id, { id, url, title: form.title, fields: form.fields, context, page, frame, createdAt: openedAt, expiresAt, browser, formShot: shots[shots.length - 1], handoffHosts });
-  return { id, title: form.title, fields: form.fields, shots, issues, expiresAt };
 }
 
 export function getSession(id: string): Session | undefined {

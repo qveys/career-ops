@@ -29,7 +29,7 @@ const NEW_PDF = Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >
 
 const launchBrowser = async () => ({
   async newPage() {
-    return { async goto() {}, async evaluate() {}, async pdf() { return NEW_PDF; } };
+    return { async goto() {}, async setContent() {}, async evaluate() {}, async pdf() { return NEW_PDF; } };
   },
   async close() {},
 });
@@ -67,6 +67,7 @@ test('a write that fails partway leaves the previous PDF in place', async () => 
       async newPage() {
         return {
           async goto() {},
+          async setContent() {},
           async evaluate() {},
           async pdf() {
             return (async function* () {

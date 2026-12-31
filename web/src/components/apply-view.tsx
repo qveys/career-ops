@@ -87,6 +87,26 @@ export function ApplyView() {
               <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-500" />
               <div className="min-w-0">
                 <p className="text-sm text-amber-800 dark:text-amber-300">{a.error}</p>
+                {a.busySessions.length > 0 && (
+                  <div className="mt-3 space-y-2">
+                    <p className="text-xs text-muted">{t("Applications still open in the Orgo browser:")}</p>
+                    {a.busySessions.map((s) => (
+                      <div key={s.id} className="flex items-center justify-between gap-3 rounded-lg border border-border bg-surface/70 px-3 py-2">
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-medium text-foreground">{s.title || t("Application")}</div>
+                          <div className="truncate text-[11px] text-faint">{s.url}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void a.closeBusySession(s.id)}
+                          className="shrink-0 rounded-md border border-border px-2.5 py-1 text-xs font-medium text-muted transition-colors hover:border-brand/40 hover:text-brand-text"
+                        >
+                          {t("Close")}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
                   {a.url && /^https?:\/\//.test(a.url) && (
                     <a href={a.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-brand-text hover:underline">

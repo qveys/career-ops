@@ -153,7 +153,7 @@ function tableResolver(table) {
   // networks for that browser). It keeps the route guard and does not try to
   // wire the proxy back in.
   const session = readFileSync(new URL('../web/src/lib/apply/session.ts', import.meta.url), 'utf8');
-  check(session.includes('installApplyEgressGuard(context)'),
+  check(session.includes('installApplyEgressGuard(ctx)'),
     'the apply session keeps its route-level egress guard');
   check(!/\bwithEgressFilter\b|\begress-proxy\b/.test(session),
     'the apply session does not re-wire the unreachable local egress proxy');

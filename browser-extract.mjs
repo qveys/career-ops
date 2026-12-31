@@ -63,8 +63,7 @@ import { extractCandidateOpportunityDetail, extractLocations } from './providers
 import { DEFAULT_USER_AGENT } from './user-agent.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { browserLaunchOptions, launchCareerOpsBrowser } from './lib/browser-launch.mjs';
-import { linkedInCanonicalKey } from './lib/linkedin-url.mjs';
+import { launchCareerOpsBrowser } from './lib/browser-launch.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
 

@@ -120,7 +120,8 @@ const parseYaml = loadYaml;
 
 // ── Config ──────────────────────────────────────────────────────────
 import { resolveTrackerPath } from './path-resolver.mjs';
-import { browserLaunchOptions, snapshotBrowserProcessEnv, launchCareerOpsBrowser} from './lib/browser-launch.mjs';
+import { snapshotBrowserProcessEnv, launchCareerOpsBrowser } from './lib/browser-launch.mjs';
+import { ORGO_LONG_SESSION_TTL_S, isBrowserDisconnected, isBrowserUsable, closeBrowserQuietly } from './lib/browser-recovery.mjs';
 import { applyEntryResponseCap } from './lib/entry-response-cap.mjs';
 import { applyEntryTimeout } from './lib/entry-timeout.mjs';
 export { applyEntryResponseCap };
@@ -5130,7 +5131,7 @@ export function progressTicker(total, { every = PROGRESS_EVERY, write = (line) =
 
 export async function verifyOffers(offers, { headedFallback = false, throttleBaseMs = 0, rediscover = false } = {}, {
   checkApi = checkLivenessViaApi,
-  loadPlaywright = () => import('./lib/hardened-chromium.mjs'),
+  launchBrowser = launchCareerOpsBrowser,
   // Consulted before each headed retry (#5776); see robots-check.mjs.
   robotsGate = robotsAllows,
 } = {}) {
@@ -5162,28 +5163,63 @@ export async function verifyOffers(offers, { headedFallback = false, throttleBas
 
   let browser = null, page = null, headed = null;
   let hadBrowserOffer = false;
-  async function browserForOffer() {
-    if (!browser) {
-      try {
-        browser = await launchCareerOpsBrowser({
-          headless: true,
-          purpose: 'public-navigation',
-          projectRoot: DATA_ROOT,
-          processEnv: BROWSER_PROCESS_ENV,
-        });
-      } catch (err) {
-        throw new Error(
-          `--verify could not launch Orgo Chromium (${playwrightInstallHint()}, or re-run without --verify): ${err.message}`,
-          { cause: err },
-        );
-      }
+  const launchHeadless = () => launchBrowser({
+    headless: true,
+    visible: false,
+    purpose: 'public-navigation',
+    projectRoot: DATA_ROOT,
+    processEnv: BROWSER_PROCESS_ENV,
+    ttlS: ORGO_LONG_SESSION_TTL_S,
+  });
+  const launchHeaded = (options = {}) => launchBrowser({
+    headless: false,
+    visible: true,
+    purpose: 'public-navigation',
+    projectRoot: DATA_ROOT,
+    processEnv: BROWSER_PROCESS_ENV,
+    ttlS: ORGO_LONG_SESSION_TTL_S,
+    ...options,
+  });
+  async function resetBrowser() {
+    const oldHeaded = headed;
+    headed = null;
+    try {
+      if (oldHeaded) await oldHeaded.close();
+    } catch {
+      /* already disconnected */
+    }
+    const oldBrowser = browser;
+    browser = null;
+    page = null;
+    await closeBrowserQuietly(oldBrowser);
+  }
+  async function openBrowser() {
+    await resetBrowser();
+    let launched;
+    try {
+      launched = await launchHeadless();
+    } catch (err) {
+      throw new Error(
+        `--verify could not launch Orgo Chromium (${playwrightInstallHint()}, or re-run without --verify): ${err.message}`,
+        { cause: err },
+      );
+    }
+    browser = launched;
+    try {
       page = await newLivenessPage(browser);
       await installLivenessRouteGuard(page);
       headed = headedFallback ? createHeadedPageProvider(null, {
         projectRoot: DATA_ROOT,
         processEnv: BROWSER_PROCESS_ENV,
+        launchBrowser: launchHeaded,
       }) : null;
+    } catch (err) {
+      await resetBrowser();
+      throw err;
     }
+  }
+  async function browserForOffer() {
+    if (!browser || !isBrowserUsable(browser)) await openBrowser();
     // Space only browser work, including a search after an API 404 and the
     // offer after a successful migration. API-only verdicts need no WAF delay.
     const wait = hadBrowserOffer ? jitteredDelayMs(throttleBaseMs) : 0;
@@ -5212,18 +5248,51 @@ export async function verifyOffers(offers, { headedFallback = false, throttleBas
   const dropped = [];
   const invalid = [];
   const migrated = [];
+  const unverified = [];
 
   try {
     // Sequential — project rule: never Playwright in parallel
     for (let i = 0; i < offers.length; i++) {
       const offer = offers[i];
       let offerPage = null;
-      let verdict = verdicts[i];
+      let verdict = null;
+      let reconnectAttempts = 0;
+      let disconnected = false;
       // Non-null API `uncertain` is an explicit conservative conclusion, just
       // as in check-liveness.mjs. Only an inconclusive null needs the browser.
-      if (!verdict) {
-        offerPage = await browserForOffer();
-        verdict = await checkPage(offerPage, verifyTargetUrl(offer), offer.title);
+      if (verdicts[i]) {
+        verdict = verdicts[i];
+      } else {
+        while (true) {
+          try {
+            offerPage = await browserForOffer();
+            verdict = await checkPage(offerPage, verifyTargetUrl(offer), offer.title);
+            const lostMidCheck = !isBrowserUsable(browser)
+              || (verdict?.result === 'uncertain' && isBrowserDisconnected(null, verdict.reason || ''));
+            if (lostMidCheck) {
+              const err = new Error('browser disconnected during verification');
+              err.code = 'browser_disconnected';
+              throw err;
+            }
+            break;
+          } catch (err) {
+            if (!isBrowserDisconnected(browser, err)) throw err;
+            const wasRetry = reconnectAttempts >= 1;
+            await resetBrowser();
+            offerPage = null;
+            verdict = null;
+            if (wasRetry) {
+              disconnected = true;
+              break;
+            }
+            reconnectAttempts++;
+          }
+        }
+      }
+      if (disconnected) {
+        unverified.push({ ...offer, result: 'uncertain', code: 'browser_disconnected', reason: 'browser disconnected before verification completed' });
+        console.warn(`  ⚠️ unverified ${offer.company} | ${offer.title} (browser disconnected)`);
+        continue;
       }
       const { result, code, reason } = verdict;
       if (result === 'expired') {
@@ -5288,7 +5357,7 @@ export async function verifyOffers(offers, { headedFallback = false, throttleBas
   const quietBlocks = typeof takeSuppressedBlockCount === 'function' ? takeSuppressedBlockCount() : 0;
   if (quietBlocks) console.warn(`--verify: ${quietBlocks} tracker/analytics requests skipped (no usable address, e.g. a DNS ad-blocker); not counted against any posting`);
 
-  return { verified, expired, dropped, invalid, migrated, verificationStatusByOffer };
+  return { verified, expired, dropped, invalid, migrated, unverified, verificationStatusByOffer };
 }
 
 // Stable codes from liveness-browser's up-front URL guard. Routing dispatches

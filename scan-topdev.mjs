@@ -59,8 +59,7 @@ import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
 import { exitIfEveryTargetFailed } from './lib/scan-exit.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
-import { browserLaunchOptions, launchCareerOpsBrowser } from './lib/browser-launch.mjs';
-import { relativeAgeMs } from './lib/relative-age.mjs';
+import { launchCareerOpsBrowser } from './lib/browser-launch.mjs';
 import { BOT_CHALLENGE_PATTERNS } from './liveness-core.mjs';
 
 // ── Constants ────────────────────────────────────────────────────────

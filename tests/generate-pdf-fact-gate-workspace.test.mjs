@@ -42,7 +42,7 @@ mkdirSync(playwrightStub, { recursive: true });
 writeFileSync(join(playwrightStub, 'package.json'), JSON.stringify({ name: 'playwright', type: 'module', exports: './index.js' }), 'utf-8');
 writeFileSync(join(playwrightStub, 'index.js'), `
 const PDF = Buffer.from('%PDF-1.7\\n1 0 obj\\n<< /Type /Catalog /Pages 2 0 R >>\\nendobj\\n2 0 obj\\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\\nendobj\\n3 0 obj\\n<< /Type /Page /Parent 2 0 R >>\\nendobj\\n%%EOF', 'latin1');
-const page = () => ({ async goto() {}, async evaluate() {}, async pdf() { return PDF; }, async close() {} });
+const page = () => ({ async goto() {}, async setContent() {}, async evaluate() {}, async pdf() { return PDF; }, async close() {} });
 export const chromium = {
   async launch() {
     return {
@@ -53,6 +53,11 @@ export const chromium = {
   },
 };
 `, 'utf-8');
+writeFileSync(join(code, 'fake-orgo-browser.mjs'), `
+import { chromium as pw } from 'playwright';
+export async function launchOrgoBrowser() { return pw.launch(); }
+`, 'utf-8');
+process.env.ORGO_BROWSER_MODULE = join(code, 'fake-orgo-browser.mjs');
 
 for (const dir of ['data', 'output']) mkdirSync(join(workspace, dir), { recursive: true });
 mkdirSync(join(code, 'data'), { recursive: true });

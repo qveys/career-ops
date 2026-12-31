@@ -2,13 +2,22 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { convertImageToPdf } from '../img-to-pdf.mjs';
 import { pass, fail } from './helpers.mjs';
 
+const cli = fileURLToPath(new URL('../img-to-pdf.mjs', import.meta.url));
 const root = mkdtempSync(join(tmpdir(), 'image-pdf-timeout-'));
 const input = join(root, 'invalid.png');
 writeFileSync(input, 'not an image');
+const fakeOrgo = join(root, 'fake-orgo-browser.mjs');
+writeFileSync(fakeOrgo, `
+import { createRequire } from 'node:module';
+const { chromium: pw } = createRequire(${JSON.stringify(cli)})('playwright');
+export async function launchOrgoBrowser() { return pw.launch(); }
+`);
+process.env.ORGO_BROWSER_MODULE = fakeOrgo;
 const originalLaunch = chromium.launch;
 let waitCall;
 let closed = false;

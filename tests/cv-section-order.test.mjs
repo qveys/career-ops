@@ -1077,7 +1077,7 @@ endobj
 function makePage() {
   let rendered = '';
   return {
-    async goto(url) { rendered = await readFile(new URL(url), 'utf-8'); },
+    async setContent(html) { rendered = html; },
     async evaluate() {},
     async pdf() { return twoPagePdf(rendered); },
     async close() {},
@@ -1095,6 +1095,11 @@ export const chromium = {
   },
 };
 `, 'utf-8');
+writeFileSync(join(sandbox, 'fake-orgo-browser.mjs'), `
+import { chromium as pw } from 'playwright';
+export async function launchOrgoBrowser() { return pw.launch(); }
+`, 'utf-8');
+process.env.ORGO_BROWSER_MODULE = join(sandbox, 'fake-orgo-browser.mjs');
 
     writeFileSync(join(sandbox, 'in.html'), FIXTURE, 'utf-8');
     const manifest = join(sandbox, 'batch.json');
@@ -1237,7 +1242,7 @@ endobj
 function makePage() {
   let rendered = '';
   return {
-    async goto(url) { rendered = await readFile(new URL(url), 'utf-8'); },
+    async setContent(html) { rendered = html; },
     async evaluate() {},
     async pdf() { return twoPagePdf(rendered); },
     async close() {},
@@ -1255,6 +1260,11 @@ export const chromium = {
   },
 };
 `, 'utf-8');
+writeFileSync(join(sandbox, 'fake-orgo-browser.mjs'), `
+import { chromium as pw } from 'playwright';
+export async function launchOrgoBrowser() { return pw.launch(); }
+`, 'utf-8');
+process.env.ORGO_BROWSER_MODULE = join(sandbox, 'fake-orgo-browser.mjs');
 
     const manifest = join(ws, 'batch.json');
     writeFileSync(manifest, JSON.stringify([{ input: 'in.html', output: 'out/in.pdf' }]), 'utf-8');

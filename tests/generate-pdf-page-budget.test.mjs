@@ -140,8 +140,7 @@ export const chromium = {
     return {
       async newPage() {
         return {
-          async goto(url) {
-            const html = await readFile(new URL(url), 'utf-8');
+          async setContent(html) {
             // Keep the document that actually reached the renderer, after every
             // transform generate-pdf.mjs applies to it. Written to the sandbox
             // (the spawned script's cwd) so a case can assert on it.
@@ -157,6 +156,11 @@ export const chromium = {
   },
 };
 `, 'utf-8');
+writeFileSync(join(sandbox, 'fake-orgo-browser.mjs'), `
+import { chromium as pw } from 'playwright';
+export async function launchOrgoBrowser() { return pw.launch(); }
+`, 'utf-8');
+process.env.ORGO_BROWSER_MODULE = join(sandbox, 'fake-orgo-browser.mjs');
 writeFileSync(input, `<!doctype html>
 <html>
   <body>
@@ -564,7 +568,14 @@ try {
     launchBrowser: async () => ({
       async newPage() {
         return {
-          async goto(url) { observedTempPath = fileURLToPath(url); },
+          async setContent() {
+            const leftovers = readdirSync(sandbox).concat(readdirSync(externalInputRoot))
+              .filter((name) => name.startsWith('.career-ops-render-'));
+            if (leftovers.length > 0) {
+              const inSandbox = existsSync(join(sandbox, leftovers[0]));
+              observedTempPath = join(inSandbox ? sandbox : externalInputRoot, leftovers[0]);
+            }
+          },
           async evaluate() {},
           async pdf() {
             return Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Count 1 >>\nendobj\n%%EOF');
@@ -608,7 +619,7 @@ try {
         launchBrowser: async () => ({
           async newPage() {
             rendered = true;
-            return { async goto() {}, async evaluate() {}, async pdf() { return onePagePdf; } };
+            return { async goto() {}, async setContent() {}, async evaluate() {}, async pdf() { return onePagePdf; } };
           },
           async close() {},
         }),

@@ -102,6 +102,10 @@ export const chromium = {
     close: async () => {},
   }),
 };
+export async function launchOrgoBrowser() {
+  const { launch } = chromium;
+  return launch();
+}
 `);
 const hooks = join(dir, 'hooks.mjs');
 writeFileSync(hooks, `
@@ -149,6 +153,7 @@ function extract({
     cwd: dir, encoding: 'utf8', timeout: 60000,
     env: {
       ...process.env,
+      ORGO_BROWSER_MODULE: fake,
       FAKE_PAGE: JSON.stringify({
         url, status, landedUrl, landedStatus, navigations, hydrationNavigation, error, raw, nonCommitting,
         redirectBeforeGotoResolves, replaceStateTo, noNavigationTiming, pushStateTo, reloadStatus, reloadBeforeBaseline,

@@ -41,7 +41,8 @@ import { exitIfEveryTargetFailed } from './lib/scan-exit.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { scanHistoryDataLines } from './lib/scan-history-columns.mjs';
-import { browserLaunchOptions, launchCareerOpsBrowser} from './lib/browser-launch.mjs';
+import { launchCareerOpsBrowser } from './lib/browser-launch.mjs';
+import { ORGO_LONG_SESSION_TTL_S, isBrowserDisconnected, isBrowserUsable, closeBrowserQuietly } from './lib/browser-recovery.mjs';
 
 // ── Config ───────────────────────────────────────────────────────────
 
@@ -344,26 +345,65 @@ async function main() {
   // blacklist, location or date skip that is meant to be revisited later.
   const handledThisRun = new Set();
 
-  const browser = await launchCareerOpsBrowser({
+  const launch = () => launchCareerOpsBrowser({
     headless: true,
+    visible: false,
     purpose: 'public-navigation',
     projectRoot: SCAN_DATA_ROOT,
     processEnv: BROWSER_PROCESS_ENV,
+    ttlS: ORGO_LONG_SESSION_TTL_S,
   });
   // Context and page are created inside the try, so a setup that fails still
   // reaches the finally that closes the browser: the runner sets
   // process.exitCode rather than calling process.exit(), and an open browser
   // would keep the process alive (#7741 review).
+  let browser = null;
   let context;
+  let page;
+  async function openBrowser() {
+    await context?.close().catch(() => {});
+    await closeBrowserQuietly(browser);
+    browser = await launch();
+    try {
+      context = await browser.newContext({ locale: 'de-DE', timezoneId: 'Europe/Berlin' });
+      page = await context.newPage();
+    } catch (err) {
+      await context?.close().catch(() => {});
+      await closeBrowserQuietly(browser);
+      browser = null;
+      context = undefined;
+      page = undefined;
+      throw err;
+    }
+  }
+  await openBrowser();
   try {
-    context = await browser.newContext({ locale: 'de-DE', timezoneId: 'Europe/Berlin' });
-    const page = await context.newPage();
-
     for (let i = 0; i < keywords.length; i++) {
       const kw = keywords[i];
       process.stdout.write(`  Searching "${kw}"... `);
       try {
-        const found = await searchInteramt(page, kw, i === 0);
+        let found;
+        let reconnectAttempts = 0;
+        let isFirstOnPage = i === 0;
+        while (true) {
+          try {
+            found = await searchInteramt(page, kw, isFirstOnPage);
+            if (!isBrowserUsable(browser)) {
+              const dropped = new Error('browser disconnected during the Interamt search');
+              dropped.code = 'browser_disconnected';
+              throw dropped;
+            }
+            break;
+          } catch (err) {
+            if (!isBrowserDisconnected(browser, err)) throw err;
+            await openBrowser();
+            isFirstOnPage = true;
+            if (reconnectAttempts >= 1) {
+              throw new Error('browser disconnected; the keyword was not read');
+            }
+            reconnectAttempts++;
+          }
+        }
         totalFound += found.length;
         keywordsRead++;
         process.stdout.write(`${found.length} found\n`);
@@ -418,8 +458,8 @@ async function main() {
       }
     }
   } finally {
-    await context?.close();
-    await browser.close();
+    await context?.close().catch(() => {});
+    await closeBrowserQuietly(browser);
   }
 
   // Writes now happen per-keyword inside the loop above, not here — each

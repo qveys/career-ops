@@ -43,8 +43,10 @@ if (/import\s*\{[^}]*\blaunchCareerOpsBrowser\b[^}]*\}\s*from\s*['"]\.\/lib\/bro
 const scanSource = readFileSync(new URL('../scan.mjs', import.meta.url), 'utf8');
 if (/export\s+const\s+DATA_ROOT\s*=\s*getCareerOpsRoot\(\)/.test(scanSource)
     && /export\s+const\s+BROWSER_PROCESS_ENV\s*=\s*snapshotBrowserProcessEnv\(\)/.test(scanSource)
-    && /launchCareerOpsBrowser\(\{[\s\S]*?projectRoot:\s*DATA_ROOT,[\s\S]*?processEnv:\s*BROWSER_PROCESS_ENV/.test(scanSource)
-    && /createHeadedPageProvider\(null,\s*\{\s*projectRoot:\s*DATA_ROOT,\s*processEnv:\s*BROWSER_PROCESS_ENV,?\s*\}/.test(scanSource)) {
+    && /launchBrowser\s*=\s*launchCareerOpsBrowser/.test(scanSource)
+    && /const\s+launchHeadless\s*=\s*\(\)\s*=>\s*launchBrowser\(\{[\s\S]*?projectRoot:\s*DATA_ROOT,[\s\S]*?processEnv:\s*BROWSER_PROCESS_ENV/.test(scanSource)
+    && /const\s+launchHeaded\s*=\s*\([^)]*\)\s*=>\s*launchBrowser\(\{[\s\S]*?projectRoot:\s*DATA_ROOT,[\s\S]*?processEnv:\s*BROWSER_PROCESS_ENV/.test(scanSource)
+    && /createHeadedPageProvider\(null,\s*\{\s*projectRoot:\s*DATA_ROOT,\s*processEnv:\s*BROWSER_PROCESS_ENV,\s*launchBrowser:\s*launchHeaded,?\s*\}/.test(scanSource)) {
   pass('scan verification preserves browser setting origin for Orgo headless and headed launches');
 } else {
   fail('scan verification does not preserve browser setting origin for every Orgo launch');

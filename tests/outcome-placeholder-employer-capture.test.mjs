@@ -9,15 +9,14 @@
 // archive-posting.mjs now names that company `unknown`, as it does when no
 // company was detected at all.
 //
-// Both CLIs run for real. A fake `playwright`, loaded through NODE_OPTIONS so
-// that the archive-posting child gets it too, serves the posting, so nothing
-// opens a browser or touches the network.
+// Both CLIs run for real. A fake Orgo browser module, named by ORGO_BROWSER_MODULE
+// so that the archive-posting child gets it too, serves the posting, so nothing
+// opens a real desktop browser or touches the network.
 import { pass, fail, rmSync, ROOT, NODE } from './helpers.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
 
 console.log('\noutcome.mjs — the posting archived for a `?` employer is found and kept');
 
@@ -38,7 +37,7 @@ try {
   // whose text is the page text.
   const savedPdf = readFileSync(join(ROOT, 'tests', 'fixtures', 'saved-posting.pdf'));
   const body = 'Platform Engineer at Example. Build reliable services, support production operations, and improve platform observability. Work with engineering teams on software delivery and incident response.';
-  const fake = join(root, 'fake-playwright.mjs');
+  const fake = join(root, 'fake-orgo-browser.mjs');
   writeFileSync(fake, `
 const page = {
   _url: null,
@@ -51,26 +50,15 @@ const page = {
   async emulateMedia() {},
   async pdf() { return Buffer.from(${JSON.stringify(savedPdf.toString('base64'))}, 'base64'); },
 };
-export const chromium = {
-  launch: async () => ({
+export async function launchOrgoBrowser() {
+  return {
     newContext: async () => ({ newPage: async () => page, route: async () => {}, close: async () => {} }),
     close: async () => {},
-  }),
-};
-`);
-  const hooks = join(root, 'hooks.mjs');
-  writeFileSync(hooks, `
-const FAKE = ${JSON.stringify(pathToFileURL(fake).href)};
-export async function resolve(specifier, context, nextResolve) {
-  if (specifier === 'playwright') return { url: FAKE, shortCircuit: true };
-  return nextResolve(specifier, context);
+  };
 }
 `);
-  const register = join(root, 'register.mjs');
-  writeFileSync(register, `import { register } from 'node:module';\nregister(${JSON.stringify(pathToFileURL(hooks).href)});\n`);
-
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CAREER_OPS_|NODE_OPTIONS$)/.test(k)));
-  Object.assign(env, { CAREER_OPS_ROOT: root, CAREER_OPS_TRACKER: tracker, NODE_OPTIONS: `--import=${pathToFileURL(register).href}` });
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CAREER_OPS_|NODE_OPTIONS$|ORGO_BROWSER_MODULE$)/.test(k)));
+  Object.assign(env, { CAREER_OPS_ROOT: root, CAREER_OPS_TRACKER: tracker, ORGO_BROWSER_MODULE: fake });
   const record = () => {
     const r = spawnSync(NODE, [join(ROOT, 'outcome.mjs'), '8', 'rejected', '--json'], { cwd: root, encoding: 'utf-8', timeout: 120000, env });
     let json = null;

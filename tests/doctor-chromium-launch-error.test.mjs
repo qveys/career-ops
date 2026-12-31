@@ -150,10 +150,17 @@ function doctorChromiumLines(browsersDir) {
   const target = mkdtempSync(join(tmpdir(), 'co-doctor-chromium-target-'));
   try {
     writeFileSync(join(target, 'package.json'), JSON.stringify({ name: 'fixture', dependencies: {} }));
+    const fakeOrgo = join(target, 'fake-orgo-doctor.mjs');
+    writeFileSync(fakeOrgo, `
+import { createRequire } from 'node:module';
+const require = createRequire(${JSON.stringify(join(ROOT, 'package.json'))});
+const { chromium } = require('playwright');
+export async function launchOrgoBrowser() { return chromium.launch({ headless: true }); }
+`);
     const run = spawnSync(NODE, [DOCTOR, '--target', target], {
       cwd: target,
       encoding: 'utf-8',
-      env: { ...process.env, PLAYWRIGHT_BROWSERS_PATH: browsersDir },
+      env: { ...process.env, ORGO_BROWSER_MODULE: fakeOrgo, PLAYWRIGHT_BROWSERS_PATH: browsersDir },
     });
     const lines = (run.stdout || '').split('\n');
     const i = lines.findIndex((line) => /Playwright chromium/.test(line));

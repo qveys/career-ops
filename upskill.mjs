@@ -113,7 +113,7 @@ const LOW_FIT_SCORE = 4.0;
 // exported here so existing importers of extractSkills keep working unchanged.
 import { extractSkills } from './skill-extract.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { browserLaunchOptions, launchCareerOpsBrowser} from './lib/browser-launch.mjs';
+import { launchCareerOpsBrowser} from './lib/browser-launch.mjs';
 import { rejectPrivateOrInvalid, validateUrlSecurity as validateResolvedAddresses } from './liveness-browser.mjs';
 export { extractSkills };
 

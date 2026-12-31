@@ -28,7 +28,7 @@ function checkout({ withSetup }) {
 
 function runDoctor(dir) {
   const r = spawnSync(process.execPath, ['--import', pathToFileURL(PLAYWRIGHT_STUB).href, DOCTOR, '--target', dir], {
-    cwd: dir, encoding: 'utf-8', timeout: 60_000, env: { ...process.env, NO_COLOR: '1' },
+    cwd: dir, encoding: 'utf-8', timeout: 60_000, env: { ...process.env, NO_COLOR: '1', CAREER_OPS_DOCTOR_SKIP_BROWSER: '1' },
   });
   return { status: r.status, out: `${r.stdout}${r.stderr}` };
 }

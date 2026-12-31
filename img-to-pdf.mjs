@@ -28,9 +28,7 @@ import { resolve, dirname, extname } from 'path';
 import { readFile, writeFile, mkdir } from 'fs/promises';
 import { existsSync } from 'fs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { browserLaunchOptions, launchCareerOpsBrowser } from './lib/browser-launch.mjs';
-import { getCareerOpsRoot } from './path-resolver.mjs';
-import { pathIsInsideCanonical, resolveWorkspaceRootFor } from './tracker-utils.mjs';
+import { launchCareerOpsBrowser } from './lib/browser-launch.mjs';
 
 const MIME_TYPES = {
   '.png': 'image/png',

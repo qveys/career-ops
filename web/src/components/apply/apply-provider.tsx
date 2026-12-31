@@ -11,6 +11,7 @@ import { issuesAfterAgent, issuesAfterFill } from "@/lib/apply/handoff-gate.mjs"
 import { sessionFollowUp } from "@/lib/apply/session-result.mjs";
 
 export type FillStep = { fieldId: string; label: string; ok: boolean; thumb?: string };
+export type OpenApplySession = { id: string; title: string; url: string; createdAt: number; expiresAt: number };
 type Meta = { needsConfirmation?: boolean; reason?: string };
 type Status = "idle" | "opening" | "driving" | "prefilling" | "ready" | "filling" | "done" | "error";
 
@@ -38,6 +39,9 @@ type ApplyCtx = {
   cvAttached: boolean;
   /** Epoch ms when the Orgo browser (and this session) closes. */
   expiresAt: number | null;
+  /** When Orgo is full, the applications still holding a browser window. */
+  busySessions: OpenApplySession[];
+  closeBusySession: (id: string) => Promise<void>;
   open: (url: string, opts?: { prefill?: boolean; company?: string; n?: string; from?: string }) => Promise<void>;
   prefill: () => Promise<void>;
   setAnswer: (idOrLabel: string, value: string) => void;
@@ -87,6 +91,7 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
   const [blockedAts, setBlockedAts] = useState<ApplyCtx["blockedAts"]>(null);
   const [cvAttached, setCvAttached] = useState(false);
   const [expiresAt, setExpiresAt] = useState<number | null>(null);
+  const [busySessions, setBusySessions] = useState<OpenApplySession[]>([]);
   const t = useT();
   const tRef = useRef(t);
   useEffect(() => {
@@ -220,6 +225,7 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
     setBlockedAts(null);
     setCvAttached(false);
     setExpiresAt(null);
+    setBusySessions([]);
     setUrl(u);
     setCompany(opts?.company ?? "");
     companyRef.current = opts?.company ?? "";
@@ -248,11 +254,13 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       if (d.error) {
+        if (d.code === "session_busy" && Array.isArray(d.openSessions)) setBusySessions(d.openSessions as OpenApplySession[]);
         setError(d.error);
         setStatus("error");
         return;
       }
       sessionId.current = d.id;
+      setBusySessions([]);
       setTitle(d.title);
       setShots(d.shots ?? []);
       setCvAttached(!!d.cvAttached);
@@ -468,6 +476,21 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
   const agentFillRef = useRef(agentFill);
   agentFillRef.current = agentFill;
 
+  const closeBusySession = useCallback(async (id: string) => {
+    try {
+      const r = await fetch("/api/apply/close", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: id }) });
+      if (!r.ok) return;
+    } catch {
+      return;
+    }
+    const remaining = busySessions.filter((s) => s.id !== id);
+    setBusySessions(remaining);
+    if (!remaining.length) {
+      setError("");
+      setStatus("idle");
+    }
+  }, [busySessions]);
+
   const reset = useCallback(() => {
     // Invalidate anything still in flight before clearing state, so a response
     // that lands after this can't repopulate the page the user just left.
@@ -496,12 +519,13 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
     setBlockedAts(null);
     setCvAttached(false);
     setExpiresAt(null);
+    setBusySessions([]);
     setError("");
   }, []);
 
   const value = useMemo(
-    () => ({ status, url, title, company, n, from, fields, answers, meta, steps, shots, prefillLog, issues, driveSteps, error, blockedAts, cvAttached, expiresAt, open, prefill, setAnswer, fill, agentFill, reset }),
-    [status, url, title, company, n, from, fields, answers, meta, steps, shots, prefillLog, issues, driveSteps, error, blockedAts, cvAttached, expiresAt, open, prefill, setAnswer, fill, agentFill, reset],
+    () => ({ status, url, title, company, n, from, fields, answers, meta, steps, shots, prefillLog, issues, driveSteps, error, blockedAts, cvAttached, expiresAt, busySessions, closeBusySession, open, prefill, setAnswer, fill, agentFill, reset }),
+    [status, url, title, company, n, from, fields, answers, meta, steps, shots, prefillLog, issues, driveSteps, error, blockedAts, cvAttached, expiresAt, busySessions, closeBusySession, open, prefill, setAnswer, fill, agentFill, reset],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

@@ -93,8 +93,7 @@ import { isMainModule } from './lib/is-main-module.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { stripEmptyRenderedSections } from './cv-sections-core.mjs';
 import { PAGE_CSS_SIZE, PAGE_FORMATS, normalizePageFormat, pageFormatForCountry, resolvePageFormat } from './lib/page-format.mjs';
-import { browserLaunchOptions, launchCareerOpsBrowser } from './lib/browser-launch.mjs';
-import { unwrapPandocLine } from './lib/cv-markdown.mjs';
+import { launchCareerOpsBrowser } from './lib/browser-launch.mjs';
 // The section-title table and its folding live in lib/cv-section-aliases.mjs, so
 // the cv.md checks read the same names this script renders. Re-exported for the
 // tests and callers that import them from here.

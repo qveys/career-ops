@@ -50,7 +50,7 @@ import { HYDRATING_CODES, extractApplyControls, postingIdentity } from './livene
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
 import { APPLY_MIN } from './lib/score-action.mjs';
-import { browserLaunchOptions, launchCareerOpsBrowser} from './lib/browser-launch.mjs';
+import { launchCareerOpsBrowser} from './lib/browser-launch.mjs';
 import { rejectPrivateOrInvalid, validateUrlSecurity } from './liveness-browser.mjs';
 import { fetchResponse } from './providers/_http.mjs';
 
@@ -900,11 +900,11 @@ export async function fetchJobPage(url, { fetchApi = fetchJdViaKnownApi } = {}) 
     let unreadable = null;
     try {
       browser = await launchCareerOpsBrowser({
-    headless: true,
-    purpose: 'public-navigation',
-    projectRoot: DATA_ROOT,
-    processEnv: BROWSER_PROCESS_ENV,
-  });
+        headless: true,
+        purpose: 'public-navigation',
+        projectRoot: DATA_ROOT,
+        processEnv: BROWSER_PROCESS_ENV,
+      });
       const page = await browser.newPage();
       const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
       await waitForJobText(page, { status: response?.status() ?? 0, url }); // wait for SPA render

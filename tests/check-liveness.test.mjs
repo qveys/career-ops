@@ -83,5 +83,5 @@ if (!batchOut.includes('Fatal:')) pass('the run does not abort on the failed lau
 else fail('the run aborted on the failed launch');
 if (((batch.stdout || '').match(/uncertain/g) || []).length >= 2) pass('every browser-needing URL still gets a verdict');
 else fail('a URL after the failed launch lost its verdict');
-if (batchOut.includes('playwright install')) pass('the reason carries the install hint');
+if (batchOut.includes('Orgo desktop')) pass('the reason names the Orgo desktop');
 else fail('the reason carries the install hint');
