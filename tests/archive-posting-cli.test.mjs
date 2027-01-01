@@ -26,7 +26,7 @@ const archive = (args, { node = [], env = {} } = {}) => new Promise((resolve) =>
   execFile(process.execPath, [...node, join(ROOT, 'archive-posting.mjs'), ...args], {
     cwd: ROOT,
     encoding: 'utf8',
-    env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_PIPELINE: '', ...env },
+    env: { ...process.env, ORGO_BROWSER_MODULE: fileURLToPath(new URL('./ci-orgo-browser.mjs', import.meta.url)), CAREER_OPS_ROOT: root, CAREER_OPS_PIPELINE: '', ...env },
     timeout: 60_000,
   }, (err, stdout, stderr) => resolve({ status: err ? err.code : 0, stdout, stderr }));
 });

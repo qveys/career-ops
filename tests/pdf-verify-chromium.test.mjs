@@ -59,6 +59,7 @@ test('real Chromium: a text CV is verified, an image-only one is refused', { ski
     const manifest = join(dir, 'data', 'pdf-index.tsv');
     const env = {
       ...process.env,
+      ORGO_BROWSER_MODULE: fileURLToPath(new URL('./ci-orgo-browser.mjs', import.meta.url)),
       CAREER_OPS_ROOT: dir,
       CAREER_OPS_DATA_DIR: '',
       CAREER_OPS_TRACKER: '',
@@ -121,8 +122,8 @@ test('real Chromium: a local render after the painter refused is checked as stri
   const out = join(dir, 'cv.pdf');
   const index = join(dir, 'pdf-index.tsv');
   chmodSync(dir, 0o755);
-  const saved = Object.fromEntries(['CAREER_OPS_PDF_SHARED', 'CAREER_OPS_PDF_SOCKET', 'CAREER_OPS_PDF_INDEX', 'CAREER_OPS_PDF_VERIFY'].map((key) => [key, process.env[key]]));
-  Object.assign(process.env, { CAREER_OPS_PDF_SHARED: '1', CAREER_OPS_PDF_SOCKET: socketPath, CAREER_OPS_PDF_INDEX: index, CAREER_OPS_PDF_VERIFY: 'require' });
+  const saved = Object.fromEntries(['ORGO_BROWSER_MODULE', 'CAREER_OPS_PDF_SHARED', 'CAREER_OPS_PDF_SOCKET', 'CAREER_OPS_PDF_INDEX', 'CAREER_OPS_PDF_VERIFY'].map((key) => [key, process.env[key]]));
+  Object.assign(process.env, { ORGO_BROWSER_MODULE: fileURLToPath(new URL('./ci-orgo-browser.mjs', import.meta.url)), CAREER_OPS_PDF_SHARED: '1', CAREER_OPS_PDF_SOCKET: socketPath, CAREER_OPS_PDF_INDEX: index, CAREER_OPS_PDF_VERIFY: 'require' });
   const asked = [];
   const server = await startPdfServer({
     socketPath,
