@@ -42,6 +42,8 @@ type ApplyCtx = {
   /** When Orgo is full, the applications still holding a browser window. */
   busySessions: OpenApplySession[];
   closeBusySession: (id: string) => Promise<void>;
+  /** Set once a slot was freed after a refusal: reopens the refused form. */
+  retryOpen: (() => void) | null;
   open: (url: string, opts?: { prefill?: boolean; company?: string; n?: string; from?: string }) => Promise<void>;
   prefill: () => Promise<void>;
   setAnswer: (idOrLabel: string, value: string) => void;
@@ -57,10 +59,16 @@ export function useApply(): ApplyCtx {
   return c;
 }
 
-/** Release the headless browser behind a session id. Fire-and-forget: the page
- *  is usually navigating away as this goes out, hence keepalive. */
-function closeSession(id: string) {
-  void fetch("/api/apply/close", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: id }), keepalive: true }).catch(() => {});
+/** Release the browser behind a session id. Resolves to whether it closed, and
+ *  never rejects. The page may be navigating away as this goes out, hence
+ *  keepalive. The timeout only stops the waiting, not the close itself. */
+async function closeSession(id: string): Promise<boolean> {
+  try {
+    const r = await fetch("/api/apply/close", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: id }), keepalive: true, signal: AbortSignal.timeout(15_000) });
+    return r.ok;
+  } catch {
+    return false;
+  }
 }
 
 const CONFIG_KEY = "career-ops:config";
@@ -92,6 +100,10 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
   const [cvAttached, setCvAttached] = useState(false);
   const [expiresAt, setExpiresAt] = useState<number | null>(null);
   const [busySessions, setBusySessions] = useState<OpenApplySession[]>([]);
+  const [slotFreed, setSlotFreed] = useState(false);
+  const lastOpen = useRef<Parameters<ApplyCtx["open"]> | null>(null);
+  // The close of the previous form, so the next open reaches Orgo after it.
+  const pendingClose = useRef<Promise<unknown> | null>(null);
   const t = useT();
   const tRef = useRef(t);
   useEffect(() => {
@@ -207,10 +219,12 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
 
   const open = useCallback(async (u: string, opts?: { prefill?: boolean; company?: string; n?: string; from?: string }) => {
     const gen = ++generation.current;
+    lastOpen.current = [u, opts];
+    setSlotFreed(false);
     dropFill();
     // Opening a second form abandons the first one's browser exactly the way
     // leaving the page does, so it is released here too.
-    if (sessionId.current) closeSession(sessionId.current);
+    if (sessionId.current) pendingClose.current = closeSession(sessionId.current);
     sessionId.current = null;
     setStatus("opening");
     setError("");
@@ -233,6 +247,8 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
     nRef.current = opts?.n ?? "";
     setFrom(opts?.from ?? "");
     pendingPrefill.current = false;
+    await pendingClose.current;
+    if (generation.current !== gen) return; // left while the previous form closed
     try {
       const r = await fetch("/api/apply/session", {
         method: "POST",
@@ -245,7 +261,7 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
       // headless browser runs forever, unreferenced.
       const late = resolveLateSession({ stale: generation.current !== gen, sessionId: d.id });
       if (late !== "apply") {
-        if (late === "close") closeSession(d.id);
+        if (late === "close") pendingClose.current = closeSession(d.id);
         return;
       }
       const followUp = sessionFollowUp(d);
@@ -478,30 +494,29 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
 
   const closeBusySession = useCallback(async (id: string) => {
     const gen = generation.current;
-    let closed = false;
-    try {
-      const r = await fetch("/api/apply/close", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: id }) });
-      closed = r.ok;
-    } catch {
-      /* reported below */
-    }
+    const closed = await closeSession(id);
     if (generation.current !== gen) return; // another form was opened meanwhile
     if (!closed) {
       setError(tRef.current("La fenêtre n'a pas pu être fermée. Réessayez."));
       return;
     }
-    // One slot is free again: drop the refusal, the next open can succeed.
-    setBusySessions([]);
-    setError("");
-    setStatus("idle");
+    setBusySessions((open) => open.filter((s) => s.id !== id));
+    setError(tRef.current("Fenêtre fermée. Vous pouvez rouvrir votre candidature."));
+    setSlotFreed(true);
   }, []);
+
+  const retryOpen = useMemo(
+    () => (slotFreed ? () => { if (lastOpen.current) void open(...lastOpen.current); } : null),
+    [slotFreed, open],
+  );
 
   const reset = useCallback(() => {
     // Invalidate anything still in flight before clearing state, so a response
     // that lands after this can't repopulate the page the user just left.
     generation.current += 1;
     dropFill();
-    if (sessionId.current) closeSession(sessionId.current);
+    if (sessionId.current) pendingClose.current = closeSession(sessionId.current);
+    setSlotFreed(false);
     sessionId.current = null;
     companyRef.current = "";
     nRef.current = "";
@@ -529,8 +544,8 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const value = useMemo(
-    () => ({ status, url, title, company, n, from, fields, answers, meta, steps, shots, prefillLog, issues, driveSteps, error, blockedAts, cvAttached, expiresAt, busySessions, closeBusySession, open, prefill, setAnswer, fill, agentFill, reset }),
-    [status, url, title, company, n, from, fields, answers, meta, steps, shots, prefillLog, issues, driveSteps, error, blockedAts, cvAttached, expiresAt, busySessions, closeBusySession, open, prefill, setAnswer, fill, agentFill, reset],
+    () => ({ status, url, title, company, n, from, fields, answers, meta, steps, shots, prefillLog, issues, driveSteps, error, blockedAts, cvAttached, expiresAt, busySessions, closeBusySession, retryOpen, open, prefill, setAnswer, fill, agentFill, reset }),
+    [status, url, title, company, n, from, fields, answers, meta, steps, shots, prefillLog, issues, driveSteps, error, blockedAts, cvAttached, expiresAt, busySessions, closeBusySession, retryOpen, open, prefill, setAnswer, fill, agentFill, reset],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

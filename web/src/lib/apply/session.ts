@@ -174,7 +174,7 @@ async function enrichFromAts(url: string, fields: ApplyField[]): Promise<void> {
 
 // handoffHosts: the apply.handoff_hosts list read when the session opened, kept
 // so the streamed drive refuses those hosts with the same list (refusedDestination).
-type Session = { id: string; url: string; title: string; fields: ApplyField[]; browser: Browser; context: BrowserContext; page: Page; frame: Frame; createdAt: number; expiresAt: number; formShot?: string; written?: Map<string, string>; handoffHosts?: string[] };
+type Session = { id: string; url: string; title: string; fields: ApplyField[]; browser: Browser; context: BrowserContext; page: Page; frame: Frame; createdAt: number; expiresAt: number; formShot?: string; written?: Map<string, string>; handoffHosts?: string[]; closeStarted?: boolean; closing?: Promise<boolean> };
 
 declare global {
   // eslint-disable-next-line no-var
@@ -209,6 +209,7 @@ async function launchWhenSlotFrees<B>(launch: () => Promise<B>): Promise<B> {
       const now = Date.now();
       if (!busy || closedAt === undefined || now - closedAt >= SLOT_RELEASE_MS || now + SLOT_RETRY_MS > deadline) throw err;
       await new Promise((resolve) => setTimeout(resolve, SLOT_RETRY_MS));
+      if (Date.now() > deadline) throw err; // the timer woke up late
     }
   }
 }
@@ -291,7 +292,7 @@ export type OpenApplySession = {
 export function listOpenSessions(): OpenApplySession[] {
   const now = Date.now();
   return [...SESSIONS.values()]
-    .filter((s) => now < s.expiresAt)
+    .filter((s) => now < s.expiresAt || s.closeStarted)
     .map(({ id, title, url, createdAt, expiresAt }) => ({ id, title, url, createdAt, expiresAt }));
 }
 
@@ -542,8 +543,11 @@ export async function openSession(url: string, cliId?: string, forceAgent?: bool
   }
 }
 
+/** The session, unless its window is closing or failed to close: its page is
+ *  gone, so nothing may read or fill it any more. */
 export function getSession(id: string): Session | undefined {
-  return SESSIONS.get(id);
+  const s = SESSIONS.get(id);
+  return s?.closeStarted ? undefined : s;
 }
 
 /** Extract+enrich the current page (used after the drive loop reaches a form). */
@@ -566,7 +570,7 @@ export function isApplicationFormFn(form: ExtractedForm): boolean {
  *  as the checks in openSession do. The streamed drive calls this before its
  *  first step and between steps, so a listed site is never driven. */
 export async function refusedDestination(id: string): Promise<UnsupportedApplySession["unsupported"] | null> {
-  const s = SESSIONS.get(id);
+  const s = getSession(id);
   if (!s) return null;
   const { frame } = await pickFormFrame(s.page);
   return refuseSessionAt(id, s, [s.page.url(), frame.url()]);
@@ -585,7 +589,7 @@ async function refuseSessionAt(id: string, s: Session, hrefs: string[]): Promise
 }
 
 export async function finalizeDrivenSession(id: string, cliId?: string): Promise<{ title: string; fields: ApplyField[]; issues: ApplyIssue[] } | { unsupported: UnsupportedApplySession["unsupported"] } | null> {
-  const s = SESSIONS.get(id);
+  const s = getSession(id);
   if (!s) return null;
   let { frame, form } = await pickFormFrame(s.page);
   // A drive that ended on a refused host must not leave a form to fill there.
@@ -639,21 +643,27 @@ export async function finalizeDrivenSession(id: string, cliId?: string): Promise
 }
 
 /** False when the browser may still be running: the session then stays listed,
- *  so the user can try to close it again. */
-export async function closeSession(id: string): Promise<boolean> {
+ *  so the user can try again. Concurrent closes share one attempt and result. */
+export function closeSession(id: string): Promise<boolean> {
   const s = SESSIONS.get(id);
-  SESSIONS.delete(id);
-  if (!s) return true;
+  if (!s) return Promise.resolve(true);
+  s.closing ??= closeWindow(s).then((closed) => {
+    if (closed) SESSIONS.delete(id);
+    s.closing = undefined;
+    return closed;
+  });
+  return s.closing;
+}
+
+async function closeWindow(s: Session): Promise<boolean> {
+  s.closeStarted = true;
   // Marked on both sides: a launch may start while Chrome is still closing.
   markBrowserClosed();
   await s.context.close().catch(() => {});
   try {
     await s.browser?.close();
   } catch {
-    if (s.browser.isConnected()) {
-      SESSIONS.set(id, s);
-      return false;
-    }
+    if (s.browser.isConnected()) return false;
   }
   markBrowserClosed();
   return true;
@@ -679,7 +689,7 @@ export async function fillSession(
   /** Answers to compare at read-back. Defaults to the map this call typed. */
   readbackAnswers?: Record<string, string>,
 ): Promise<{ steps: FillStep[]; navigated: boolean; issues: ApplyIssue[] }> {
-  const s = SESSIONS.get(id);
+  const s = getSession(id);
   if (!s) throw new Error("apply session not found (it may have expired)");
   if (formHasPassword({ title: s.title, url: s.url, fields: fieldsMeta }) || await pageHasPassword(s.page)) {
     return { steps: [], navigated: false, issues: [{ level: "block", code: "login-wall", message: LOGIN_WALL_MESSAGE }] };
@@ -877,7 +887,7 @@ export async function fillSession(
  *  window was kept OFF-SCREEN during fill, so bringToFront alone wouldn't make it
  *  visible — we reposition it on-screen via CDP first. We never submit. */
 export async function handoffSession(id: string): Promise<void> {
-  const s = SESSIONS.get(id);
+  const s = getSession(id);
   if (!s) throw new Error("apply session not found");
   try {
     const cdp = await s.context.newCDPSession(s.page);

@@ -32,7 +32,7 @@ if (!playwright.chromium?.launch?.refusedByTest) {
 }
 
 const { setHostResolver } = await import(pathToFileURL(join(root, "liveness-browser.mjs")).href);
-const { closeSession, openSession } = await import("../../src/lib/apply/session.ts");
+const { closeSession, getSession, openSession } = await import("../../src/lib/apply/session.ts");
 const { POST } = await import("../../src/app/api/apply/session/route.ts");
 const { POST: closeRoute } = await import("../../src/app/api/apply/close/route.ts");
 
@@ -147,7 +147,7 @@ test("a launch right after a close waits for Orgo to free the slot", async () =>
 });
 
 // Runs openSession on a mocked clock: each step moves it by one retry delay.
-async function launchOnMockedClock(t, { closedAgoMs, error, onStep }) {
+async function launchOnMockedClock(t, { closedAgoMs, error, onStep, stepMs = 500 }) {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_000_000 });
   globalThis.__coApplyClosedAt = Date.now() - closedAgoMs;
   globalThis.__applyLaunchAttempts = 0;
@@ -165,7 +165,7 @@ async function launchOnMockedClock(t, { closedAgoMs, error, onStep }) {
       }
       if (failure) break;
       onStep?.();
-      t.mock.timers.tick(500);
+      t.mock.timers.tick(stepMs);
     }
     assert.ok(failure, "the launch must end up refused");
     await run;
@@ -200,31 +200,51 @@ test("other windows closing meanwhile cannot extend the wait past 15 s", async (
   assert.ok(waitedMs <= 15_500, `waited ${waitedMs} ms`);
 });
 
-test("a failed close is reported and keeps the application listed", async () => {
+test("a timer that wakes up late does not launch past the limit", async (t) => {
+  const { attempts } = await launchOnMockedClock(t, { closedAgoMs: 0, error: busyError(), stepMs: 16_000 });
+  assert.equal(attempts, 1);
+});
+
+test("a failed close is shared, reported, and keeps the application listed but unusable", async () => {
+  const restore = setHostResolver(async () => ["93.184.216.34"]);
   const map = (globalThis.__coApplySessions ??= new Map());
-  const close = (id) => closeRoute(new Request("http://fixture.invalid/api/apply/close", {
+  const post = (route, body) => route(new Request("http://fixture.invalid/api/apply", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ sessionId: id }),
+    body: JSON.stringify(body),
   }));
+  const close = () => post(closeRoute, { sessionId: "stuck" });
   let connected = true;
-  const session = {
+  let closes = 0;
+  map.set("stuck", {
     id: "stuck",
+    title: "Stuck",
+    url: "https://careers.acme.test/stuck",
     context: { async close() {} },
-    browser: { async close() { throw new Error("close failed"); }, isConnected: () => connected },
-    expiresAt: Date.now() + 60_000,
-  };
-  map.set("stuck", session);
+    browser: { async close() { closes += 1; throw new Error("close failed"); }, isConnected: () => connected },
+    expiresAt: Date.now() - 1, // expired: still listed while its window lives
+  });
+  globalThis.__applyCareerPage = async () => { throw busyError(); };
   try {
-    const failed = await close("stuck");
-    assert.equal(failed.status, 502);
-    assert.equal(map.get("stuck"), session);
+    assert.ok(getSession("stuck"));
+    const both = await Promise.all([close(), close()]);
+    assert.deepEqual(both.map((r) => r.status), [502, 502]);
+    assert.equal(closes, 1, "concurrent closes share one attempt");
+    assert.equal(getSession("stuck"), undefined, "its closed page must not be read or filled");
+
+    globalThis.__coApplyClosedAt = Date.now() - 15_000;
+    map.get("stuck").closing = Promise.resolve(false); // keep prune from restarting the wait
+    const refused = await (await post(POST, { url: "https://careers.acme.test/role" })).json();
+    assert.deepEqual(refused.openSessions.map((s) => s.id), ["stuck"]);
+    map.get("stuck").closing = undefined;
+
     connected = false;
-    const gone = await close("stuck");
-    assert.equal(gone.status, 200, "a browser that is already gone counts as closed");
+    assert.equal((await close()).status, 200, "a browser that is already gone counts as closed");
     assert.equal(map.has("stuck"), false);
   } finally {
     map.delete("stuck");
+    delete globalThis.__applyCareerPage;
     delete globalThis.__coApplyClosedAt;
+    restore?.();
   }
 });

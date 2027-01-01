@@ -113,6 +113,11 @@ export function ApplyView() {
                   </div>
                 )}
                 <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
+                  {a.retryOpen && (
+                    <button type="button" onClick={a.retryOpen} className="text-xs font-medium text-brand-text hover:underline">
+                      {t("Réessayer")}
+                    </button>
+                  )}
                   {a.url && /^https?:\/\//.test(a.url) && (
                     <a href={a.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-brand-text hover:underline">
                       {t("Open the form directly")} <ExternalLink className="size-3" />
