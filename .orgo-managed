@@ -1,0 +1,1 @@
+This fork integrates Orgo; merge upstream release tags through a reviewed PR instead of running update-system.mjs apply.

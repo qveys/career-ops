@@ -8389,6 +8389,11 @@ async function managedByPlugin() {
   }
 }
 
+// Fork-owned integrations are updated by merging upstream tags through a PR.
+function managedByFork() {
+  return existsSync(join(ROOT, '.orgo-managed'));
+}
+
 const entryPath = process.argv[1] ? resolve(process.argv[1]) : '';
 const selfPath = fileURLToPath(import.meta.url);
 let isCli = Boolean(process.argv[1]) && entryPath === selfPath;
@@ -8411,6 +8416,18 @@ if (isCli) {
       }
       console.error('career-ops is installed here as a Claude Code plugin, which Claude Code updates: run /plugin, open the Installed tab and update career-ops. Nothing was changed.');
       process.exit(1);
+    }
+
+    // The fork lock takes effect before worktree redirection, even with --force.
+    if (cmd !== 'status' && managedByFork()) {
+      if (cmd === 'check') {
+        console.log(JSON.stringify({ status: 'managed-by-fork', local: localVersion() }));
+        process.exit(0);
+      }
+      if (['apply', 'rollback', 'dismiss'].includes(cmd)) {
+        console.error('This checkout is managed by a fork. Merge the upstream release tag through a PR instead. Nothing was changed.');
+        process.exit(1);
+      }
     }
 
     // From a linked worktree the update belongs on main, not this branch.

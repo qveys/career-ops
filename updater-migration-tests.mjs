@@ -7,7 +7,8 @@
  * newly introduced system paths without touching user data.
  */
 
-import { readFileSync, existsSync, rmSync, realpathSync } from 'fs';
+import { readFileSync, existsSync, rmSync, realpathSync, mkdtempSync, copyFileSync } from 'fs';
+import { tmpdir } from 'os';
 import { execFileSync, spawnSync } from 'child_process';
 import { dirname, join, sep } from 'path';
 import {
@@ -158,8 +159,15 @@ function runApplyWithEnv(env, args = ['apply']) {
   // invocation must start from the same lock-free state so the assertions
   // below test the child, not test-order residue.
   rmSync('.update-lock', { force: true, recursive: true });
-  return spawnSync(process.execPath, ['update-system.mjs', ...args], {
-    cwd: process.cwd(),
+  // The fork's marker intentionally blocks apply even before confirmation.
+  // Exercise the existing confirmation guard in an unmarked throwaway copy,
+  // leaving the checkout and its tracked marker untouched.
+  const fixture = mkdtempSync(join(tmpdir(), 'career-ops-updater-confirm-'));
+  try {
+    copyFileSync('update-system.mjs', join(fixture, 'update-system.mjs'));
+    execFileSync('git', ['init', '-q'], { cwd: fixture });
+    return spawnSync(process.execPath, ['update-system.mjs', ...args], {
+      cwd: fixture,
     encoding: 'utf8',
     env: {
       ...process.env,
@@ -171,7 +179,10 @@ function runApplyWithEnv(env, args = ['apply']) {
       CAREER_OPS_UPDATE_REEXEC_TOKEN: '',
       ...env,
     },
-  });
+    });
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
 }
 
 const envOnlyConfirmation = runApplyWithEnv({
