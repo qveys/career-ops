@@ -56,86 +56,102 @@ test('protected rendering writes the browser-normalized HTML only to private scr
 // The two browser tests below show the result (nothing loads). This one pins
 // each guard on its own, so losing the route rule or the CSP alone is caught
 // even while the other guard still hides it from the rendered output.
+// Documents of three shapes: the CSP tag must be injected whatever the input
+// has (full document, <html> without <head>, bare fragment).
+const GUARD_DOCUMENTS = [
+  ['full document', '<!doctype html><html><head></head><body><img src="photo.svg"><p>CV</p></body></html>'],
+  ['<html> without <head>', '<html><body><img src="photo.svg"><p>CV</p></body></html>'],
+  ['bare fragment', '<img src="photo.svg"><p>CV</p>'],
+];
 for (const noClobber of [false, true]) {
-  test(`${noClobber ? 'protected' : 'ordinary'} render: the route refuses host files and the CSP allows data: only`, {
-    skip: process.platform === 'win32' && 'Protected writes require POSIX',
-  }, async () => {
-    const root = mkdtempSync(join(SANDBOX_DATA_ROOT, 'render-guards-'));
-    let routeHandler;
-    let routePattern;
-    let setHtml = '';
-    try {
-      await renderHtmlToPdf('<!doctype html><html><head></head><body><img src="photo.svg"><p>CV</p></body></html>', join(root, 'cv.pdf'), {
-        workspaceRoot: root, baseDir: root, noClobber, format: 'a4',
-        launchBrowser: async () => ({
-          async newContext() {
-            return {
-              async newPage() { return {
-                async route(pattern, handler) { routePattern = pattern; routeHandler = handler; },
-                async evaluate(_callback, value) { return value ? value.html : undefined; },
-                async setContent(html) { setHtml = html; },
-                async pdf() { return PDF; },
+  for (const [shape, document] of GUARD_DOCUMENTS) {
+    test(`${noClobber ? 'protected' : 'ordinary'} render, ${shape}: the route refuses host files and the CSP allows data: only`, {
+      skip: process.platform === 'win32' && 'Protected writes require POSIX',
+    }, async () => {
+      const root = mkdtempSync(join(SANDBOX_DATA_ROOT, 'render-guards-'));
+      let routeHandler;
+      let routePattern;
+      let setHtml = '';
+      try {
+        await renderHtmlToPdf(document, join(root, 'cv.pdf'), {
+          workspaceRoot: root, baseDir: root, noClobber, format: 'a4',
+          launchBrowser: async () => ({
+            async newContext() {
+              return {
+                async newPage() { return {
+                  async route(pattern, handler) { routePattern = pattern; routeHandler = handler; },
+                  async evaluate(_callback, value) { return value ? value.html : undefined; },
+                  async setContent(html) { setHtml = html; },
+                  async pdf() { return PDF; },
+                  async close() {},
+                }; },
                 async close() {},
-              }; },
-              async close() {},
-            };
-          },
-          async close() {},
-        }),
-      });
-      assert.equal(typeof routeHandler, 'function', 'the render installs a request route');
-      assert.equal(routePattern, '**/*', 'the route covers every request, not a narrower pattern');
-      const decide = (url) => {
-        let verdict;
-        routeHandler({ request: () => ({ url: () => url }), continue: () => { verdict = 'continue'; }, abort: () => { verdict = 'abort'; } });
-        return verdict;
-      };
-      for (const url of [
-        'file:///etc/passwd',
-        `file://${join(root, 'photo.svg')}`,
-        'FILE:///etc/passwd',
-        'http://169.254.169.254/latest/meta-data/',
-        'https://example.com/pixel.png',
-        'ftp://example.com/x',
-      ]) assert.equal(decide(url), 'abort', `${url} is refused`);
-      for (const url of ['data:image/png;base64,AAAA', 'about:blank']) assert.equal(decide(url), 'continue', `${url} is allowed`);
-      // The CSP is the second layer. Read the policy the browser is given, from
-      // the tag in the document passed to setContent, and compare it whole:
-      // every directive and every source, case-folded (scheme names such as
-      // FILE: are case-insensitive). A new directive or source must be a
-      // deliberate change to this list, never a side effect.
-      // Count every CSP tag whatever the order of its attributes, then read the
-      // one that is there.
-      const tags = [...setHtml.matchAll(/<meta\b[^>]*\bhttp-equiv\s*=\s*["']?content-security-policy["']?[^>]*>/gi)];
-      assert.equal(tags.length, 1, 'the document carries exactly one CSP tag');
-      assert.ok(tags[0].index < setHtml.indexOf('<img'), 'the CSP tag comes before any resource');
-      const content = /\bcontent\s*=\s*"([^"]*)"/i.exec(tags[0][0])?.[1];
-      assert.equal(content, RENDER_CSP, 'the tag carries RENDER_CSP unchanged');
-      // A browser applies the first occurrence of a repeated directive and
-      // ignores the rest, so a repeat is refused here rather than folded into
-      // a map that would keep the last one.
-      const entries = content.split(';').map((part) => part.trim()).filter(Boolean).map((part) => {
-        const [name, ...sources] = part.split(/\s+/);
-        return [name.toLowerCase(), sources.map((source) => source.toLowerCase()).sort()];
-      });
-      const names = entries.map(([name]) => name);
-      assert.deepEqual(names, [...new Set(names)], `no directive is repeated: ${names.join(', ')}`);
-      const policy = Object.fromEntries(entries);
-      assert.deepEqual(policy, {
-        'default-src': ["'none'"],
-        'img-src': ['data:'],
-        'font-src': ['data:'],
-        'style-src': ["'unsafe-inline'", 'data:'],
-        'frame-src': ["'none'"],
-        'child-src': ["'none'"],
-        'object-src': ["'none'"],
-        'base-uri': ["'none'"],
-        'form-action': ["'none'"],
-      });
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
+              };
+            },
+            async close() {},
+          }),
+        });
+        assert.equal(typeof routeHandler, 'function', 'the render installs a request route');
+        assert.equal(routePattern, '**/*', 'the route covers every request, not a narrower pattern');
+        // Every request must end in exactly one action: a continue() that goes
+        // out before a later abort() has already sent the request.
+        const decide = (url) => {
+          const actions = [];
+          routeHandler({ request: () => ({ url: () => url }), continue: () => { actions.push('continue'); }, abort: () => { actions.push('abort'); } });
+          return actions;
+        };
+        for (const url of [
+          'file:///etc/passwd',
+          `file://${join(root, 'photo.svg')}`,
+          'FILE:///etc/passwd',
+          'http://169.254.169.254/latest/meta-data/',
+          'https://example.com/pixel.png',
+          'https://example.com/data:image/png;base64,AAAA', // data: inside an https URL
+          'filesystem:https://example.com/temporary/photo.png',
+          'blob:https://example.com/00000000-0000-0000-0000-000000000000',
+          'ftp://example.com/x',
+        ]) assert.deepEqual(decide(url), ['abort'], `${url} is refused, once`);
+        for (const url of ['data:image/png;base64,AAAA', 'about:blank']) assert.deepEqual(decide(url), ['continue'], `${url} is allowed, once`);
+        // The CSP is the second layer. Read the policy the browser is given, from
+        // the tag in the document passed to setContent, and compare it whole:
+        // every directive and every source, case-folded (scheme names such as
+        // FILE: are case-insensitive). A new directive or source must be a
+        // deliberate change to this list, never a side effect.
+        // Count every CSP tag whatever the order of its attributes, then read the
+        // one that is there.
+        const tags = [...setHtml.matchAll(/<meta\b[^>]*\bhttp-equiv\s*=\s*["']?content-security-policy["']?[^>]*>/gi)];
+        assert.equal(tags.length, 1, 'the document carries exactly one CSP tag');
+        assert.ok(tags[0].index < setHtml.indexOf('<img'), 'the CSP tag comes before any resource');
+        const body = setHtml.search(/<body\b/i);
+        assert.ok(body === -1 || tags[0].index < body, 'the CSP tag is not inside <body>');
+        assert.ok(!/<!--(?:(?!-->)[\s\S])*Content-Security-Policy/i.test(setHtml.slice(0, tags[0].index + tags[0][0].length)), 'the CSP tag is not inside a comment');
+        const content = /\bcontent\s*=\s*"([^"]*)"/i.exec(tags[0][0])?.[1];
+        assert.equal(content, RENDER_CSP, 'the tag carries RENDER_CSP unchanged');
+        // A browser applies the first occurrence of a repeated directive and
+        // ignores the rest, so a repeat is refused here rather than folded into
+        // a map that would keep the last one.
+        const entries = content.split(';').map((part) => part.trim()).filter(Boolean).map((part) => {
+          const [name, ...sources] = part.split(/\s+/);
+          return [name.toLowerCase(), sources.map((source) => source.toLowerCase()).sort()];
+        });
+        const names = entries.map(([name]) => name);
+        assert.deepEqual(names, [...new Set(names)], `no directive is repeated: ${names.join(', ')}`);
+        assert.deepEqual(Object.fromEntries(entries), {
+          'default-src': ["'none'"],
+          'img-src': ['data:'],
+          'font-src': ['data:'],
+          'style-src': ["'unsafe-inline'", 'data:'],
+          'frame-src': ["'none'"],
+          'child-src': ["'none'"],
+          'object-src': ["'none'"],
+          'base-uri': ["'none'"],
+          'form-action': ["'none'"],
+        });
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+  }
 }
 
 test('protected render never loads host files, whatever the base element says (Orgo policy)', {
