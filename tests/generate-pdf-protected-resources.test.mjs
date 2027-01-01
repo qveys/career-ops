@@ -59,16 +59,17 @@ test('protected rendering writes the browser-normalized HTML only to private scr
 // even while the other guard still hides it from the rendered output.
 // Documents of three shapes: the CSP tag must be injected whatever the input
 // has (full document, <html> without <head>, bare fragment).
-// The <html> shape is also rendered without a baseDir option: the guards must
-// not depend on it.
+// The shapes are also rendered with different options (baseDir, inputPath, none):
+// the guards must not depend on them.
 const GUARD_DOCUMENTS = [
-  ['full document', '<!doctype html><html><head></head><body><img src="photo.svg"><p>CV</p></body></html>', true],
-  ['<html> without <head>, no baseDir', '<html><body><img src="photo.svg"><p>CV</p></body></html>', false],
-  ['bare fragment', '<img src="photo.svg"><p>CV</p>', true],
-  ['<head> opening with <meta charset> and <base>', '<!doctype html><html><head><meta charset="utf-8"><base href="https://example.com/"><title>CV</title></head><body><img src="photo.svg"><p>CV</p></body></html>', true],
+  ['full document', '<!doctype html><html><head></head><body><img src="photo.svg"><p>CV</p></body></html>', { baseDir: true }],
+  ['<html> without <head>, no baseDir', '<html><body><img src="photo.svg"><p>CV</p></body></html>', {}],
+  ['bare fragment', '<img src="photo.svg"><p>CV</p>', { baseDir: true }],
+  ['<head> opening with <meta charset> and <base>', '<!doctype html><html><head><meta charset="utf-8"><base href="https://example.com/"><title>CV</title></head><body><img src="photo.svg"><p>CV</p></body></html>', { baseDir: true }],
+  ['<head> carrying attributes, rendered from an input path', '<!doctype html><html lang="en"><head data-x="1" class="c"><title>CV</title></head><body><img src="photo.svg"><p>CV</p></body></html>', { inputPath: true }],
 ];
 for (const noClobber of [false, true]) {
-  for (const [shape, document, withBaseDir] of GUARD_DOCUMENTS) {
+  for (const [shape, document, withOptions] of GUARD_DOCUMENTS) {
     test(`${noClobber ? 'protected' : 'ordinary'} render, ${shape}: the route refuses host files and the CSP allows data: only`, {
       skip: process.platform === 'win32' && 'Protected writes require POSIX',
     }, async () => {
@@ -79,7 +80,7 @@ for (const noClobber of [false, true]) {
       const events = [];
       try {
         await renderHtmlToPdf(document, join(root, 'cv.pdf'), {
-          workspaceRoot: root, ...(withBaseDir ? { baseDir: root } : {}), noClobber, format: 'a4',
+          workspaceRoot: root, ...(withOptions.baseDir ? { baseDir: root } : {}), ...(withOptions.inputPath ? { inputPath: join(root, 'cv-input.html') } : {}), noClobber, format: 'a4',
           launchBrowser: async () => ({
             async newContext() {
               return {
@@ -199,6 +200,7 @@ const leakDocuments = (origin) => {
     ['full document, resources in <head>', `<!doctype html><html><head>${head}</head><body>${body}</body></html>`],
     ['bare fragment', `<style>@import url(${u('import.css')});</style>${body}`],
     ['<head> opening with <meta charset> and <base>', `<!doctype html><html><head><meta charset="utf-8"><base href="${origin}/">${head}</head><body>${body}</body></html>`],
+    ['<head> carrying attributes', `<!doctype html><html lang="en"><head data-x="1" class="c">${head}</head><body>${body}</body></html>`],
   ];
 };
 const LEAK_REGIMES = [
@@ -221,14 +223,23 @@ for (const noClobber of [false, true]) {
         return;
       }
       const seen = [];
-      const server = createServer((req, res) => { seen.push(req.url.split('?')[0].slice(1)); res.writeHead(200, { 'content-type': 'text/plain', 'access-control-allow-origin': '*' }); res.end('x'); });
+      const server = createServer((req, res) => {
+        seen.push(req.url.split('?')[0].slice(1));
+        // A request the browser gives up on must not raise an unhandled error.
+        req.on('error', () => {});
+        res.on('error', () => {});
+        res.writeHead(200, { 'content-type': 'text/plain', 'access-control-allow-origin': '*' });
+        res.end('x');
+      });
+      server.on('connection', (socket) => socket.on('error', () => {}));
+      server.on('clientError', (_error, socket) => socket.destroy());
       await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
       const origin = `http://127.0.0.1:${server.address().port}`;
       const root = mkdtempSync(join(SANDBOX_DATA_ROOT, 'leak-probe-'));
       let runs = 0;
       try {
         for (const [shape, html] of leakDocuments(origin)) {
-          for (const extra of [{}, { reportNum: '7', kind: 'cover' }]) {
+          for (const extra of [{}, { reportNum: '7', kind: 'cover' }, { inputPath: join(root, 'cv-input.html') }]) {
             seen.length = 0;
             runs += 1; // noClobber refuses to replace an existing PDF: one file per render
             await renderHtmlToPdf(html, join(root, `cv-${runs}.pdf`), {
@@ -245,7 +256,7 @@ for (const noClobber of [false, true]) {
                 async close() {}, // The test owns this shared browser.
               }),
             });
-            const label = `${shape}${extra.reportNum ? ', with a report number' : ''}`;
+            const label = `${shape}${extra.reportNum ? ', with a report number' : ''}${extra.inputPath ? ', with an input path' : ''}`;
             if (expectLeak) {
               assert.ok(seen.length >= 5, `${label}: with no guard the probe must see several requests, saw ${JSON.stringify(seen)}`);
               for (const name of ['sheet.css', 'pic.svg']) assert.ok(seen.includes(name) || shape === 'bare fragment' && name === 'sheet.css', `${label}: the probe sees ${name}`);
@@ -257,6 +268,8 @@ for (const noClobber of [false, true]) {
         }
       } finally {
         await browser.close();
+        // Keep-alive connections from a leaking render would hold close() open.
+        server.closeAllConnections?.();
         await new Promise((resolveClose) => server.close(resolveClose));
         rmSync(root, { recursive: true, force: true });
       }
