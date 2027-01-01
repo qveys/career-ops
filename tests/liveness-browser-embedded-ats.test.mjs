@@ -44,9 +44,9 @@ for (const [url, id, want, label] of framesCases) {
 
 let browser;
 try {
-  const { chromium } = await import('playwright');
+  const { launchCareerOpsBrowser } = await import('../lib/browser-launch.mjs');
   try {
-    browser = await chromium.launch({ headless: true });
+    browser = await launchCareerOpsBrowser({ headless: true, purpose: 'public-navigation' });
   } catch (e) {
     toolUnavailable('browser', `embedded ATS checks skipped: Chromium cannot launch (${e.message.split('\n')[0]})`);
   }
