@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { decodeEntities } from './_html-entities.mjs';
 import { fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
+import { postedAtFromJsonLd } from './_jsonld-posted.mjs';
 
 // Radancy (TalentBrew) provider — the career sites Radancy hosts for large
 // employers (careers.munichre.com and its ERGO brands, plus many others). The
@@ -19,7 +20,8 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 // markup (a second, module-numbered `job-list-NN-list__` prefix rides alongside
 // it and varies per site) — we anchor on the generic one for portability.
 //
-// The list carries no posting date, so postedAt is omitted. detect() can't be
+// The list carries no posting date, so postedAt is omitted there and enrichDate
+// reads it from the posting page's JSON-LD. detect() can't be
 // host-based (branded domains), so tenants are wired with an explicit
 // `provider: radancy` + a search-jobs `api:`/`careers_url`.
 //
@@ -271,8 +273,11 @@ function titleElementText(inner) {
  * `new URL(href, origin)` keeps the scheme an ABSOLUTE href carries, so the
  * origin upgrade in resolveListUrl() never reaches a posting link the page hands
  * back as `http:`. A posting link is http(s): anything else (javascript:, data:,
- * mailto:) is not a posting. Returns null for such an href or for one that is not
- * a valid URL, which both parsers treat as a row to skip.
+ * mailto:) is not a posting. An absolute href on another host is not this
+ * board's posting either: radancy.enrichDate() fetches job.url for its JSON-LD
+ * datePosted, so an off-host URL from the board response would make the scan
+ * request an attacker-nominated host. Returns null for such an href or for one
+ * that is not a valid URL, which both parsers treat as a row to skip.
  *
  * @param {string} href @param {string} origin
  * @returns {string|null}
@@ -285,7 +290,16 @@ function resolvePostingUrl(href, origin) {
     return null;
   }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
-  url.protocol = 'https:';
+  let originUrl;
+  try {
+    originUrl = new URL(origin);
+  } catch {
+    return null;
+  }
+  // The board origin is https (resolveListUrl upgrades it), and a posting link
+  // handed back as http: is upgraded above, so compare on the https origin.
+  if (url.protocol === 'http:') url.protocol = 'https:';
+  if (url.origin !== originUrl.origin) return null;
   return url.href;
 }
 
@@ -328,8 +342,10 @@ export function parseLegacyResults(html, origin) {
     // the last row — the results fragment carries nothing else after it).
     const locM = inner.match(LEGACY_LOCATION_RE)
       || html.slice(a.index + a[0].length, anchors[n + 1]?.index ?? html.length).match(LEGACY_LOCATION_RE);
+    const reqM = inner.match(/<span\b[^>]*class="(?:[^"]*\s)?job-id(?:\s[^"]*)?"[^>]*>([\s\S]*?)<\/span>/i);
+    const requisitionId = reqM ? clean(reqM[1]) : '';
     seen.add(id);
-    out.push({ id, title, url, location: locM ? clean(locM[1]) : '' });
+    out.push({ id, title, url, location: locM ? clean(locM[1]) : '', ...(requisitionId ? { requisitionId } : {}) });
   }
   return out;
 }
@@ -391,8 +407,10 @@ export function parseModernResults(html, origin) {
     // location in `<span class="… job-location">` instead.
     const locM = block.match(/__job-info--location[\s\S]*?<span>([\s\S]*?)<\/span>/)
       || block.match(LEGACY_LOCATION_RE);
+    const reqM = block.match(/<span\b[^>]*class="(?:[^"]*\s)?job-id(?:\s[^"]*)?"[^>]*>([\s\S]*?)<\/span>/i);
+    const requisitionId = reqM ? clean(reqM[1]) : '';
     seen.add(id);
-    out.push({ id, title, url, location: locM ? clean(locM[1]) : '' });
+    out.push({ id, title, url, location: locM ? clean(locM[1]) : '', ...(requisitionId ? { requisitionId } : {}) });
   }
   return out;
 }
@@ -419,6 +437,16 @@ export default {
     // Branded hosts carry no stable Radancy token in the URL — wire explicitly
     // with `provider: radancy`. No auto-detection.
     return null;
+  },
+
+  /**
+   * Date one posting from its page's JSON-LD `datePosted`; the list has none.
+   * A failed read or a page without the field leaves the job undated.
+   */
+  async enrichDate(job, ctx) {
+    const html = await fetchTextWithRetry(ctx, job.url, { headers: { accept: 'text/html' }, redirect: 'error' });
+    const ts = postedAtFromJsonLd(html);
+    if (ts !== undefined) job.postedAt = ts;
   },
 
   async fetch(entry, ctx) {
@@ -481,7 +509,7 @@ export default {
               if (seen.has(row.id)) continue;
               seen.add(row.id);
               fresh++;
-              jobs.push({ title: row.title, url: row.url, company: entry.name, location: row.location });
+              jobs.push({ title: row.title, url: row.url, company: entry.name, location: row.location, ...(row.requisitionId ? { requisitionId: row.requisitionId } : {}) });
             }
             return fresh;
           };
@@ -634,7 +662,7 @@ export default {
         if (seen.has(row.id)) continue;
         seen.add(row.id);
         fresh++;
-        jobs.push({ title: row.title, url: row.url, company: entry.name, location: row.location });
+        jobs.push({ title: row.title, url: row.url, company: entry.name, location: row.location, ...(row.requisitionId ? { requisitionId: row.requisitionId } : {}) });
       }
       // No new ids → the server clamped ?p= to the last page (or looped). Stop.
       if (fresh === 0) break;
