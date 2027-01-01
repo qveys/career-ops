@@ -174,13 +174,45 @@ async function enrichFromAts(url: string, fields: ApplyField[]): Promise<void> {
 
 // handoffHosts: the apply.handoff_hosts list read when the session opened, kept
 // so the streamed drive refuses those hosts with the same list (refusedDestination).
-type Session = { id: string; url: string; title: string; fields: ApplyField[]; browser: Browser; context: BrowserContext; page: Page; frame: Frame; createdAt: number; expiresAt: number; formShot?: string; written?: Map<string, string>; handoffHosts?: string[] };
+type Session = { id: string; url: string; title: string; fields: ApplyField[]; browser: Browser; context: BrowserContext; page: Page; frame: Frame; createdAt: number; expiresAt: number; formShot?: string; written?: Map<string, string>; handoffHosts?: string[]; closeStarted?: boolean; closing?: Promise<boolean> };
 
 declare global {
   // eslint-disable-next-line no-var
   var __coApplySessions: Map<string, Session> | undefined;
+  // eslint-disable-next-line no-var
+  var __coApplyClosedAt: number | undefined;
 }
 const SESSIONS: Map<string, Session> = (globalThis.__coApplySessions ??= new Map());
+
+/** Orgo frees a browser slot only once Chrome has fully stopped, a few seconds
+ *  after close() returns. A launch refused in that window is retried. */
+const SLOT_RELEASE_MS = 15_000;
+const SLOT_RETRY_MS = 500;
+
+/** Shared through globalThis, like SESSIONS: the close and open routes may load
+ *  separate copies of this module. */
+function markBrowserClosed(): void {
+  globalThis.__coApplyClosedAt = Date.now();
+}
+
+/** Retry a launch refused as busy, only while a browser closed here may still
+ *  be stopping. With no recent close the slots are really taken: fail at once.
+ *  `deadline` bounds the whole wait, however many other windows close meanwhile. */
+async function launchWhenSlotFrees<B>(launch: () => Promise<B>): Promise<B> {
+  const deadline = Date.now() + SLOT_RELEASE_MS;
+  for (;;) {
+    try {
+      return await launch();
+    } catch (err) {
+      const closedAt = globalThis.__coApplyClosedAt;
+      const busy = (err as { code?: unknown })?.code === "session_busy";
+      const now = Date.now();
+      if (!busy || closedAt === undefined || now - closedAt >= SLOT_RELEASE_MS || now + SLOT_RETRY_MS > deadline) throw err;
+      await new Promise((resolve) => setTimeout(resolve, SLOT_RETRY_MS));
+      if (Date.now() > deadline) throw err; // the timer woke up late
+    }
+  }
+}
 
 /** The Orgo bridge closes the browser `ttlS` seconds after launch; the apply
  *  launch sets ttlS: 3600. Sessions live exactly that long and are pruned at
@@ -193,7 +225,7 @@ function launchErrorMessage(err: unknown): string {
   const code = (err as { code?: unknown })?.code;
   const detail = (err as Error)?.message || String(err);
   if (code === "session_busy") {
-    return "Orgo already has 2 browser sessions open (the maximum, PDF renders included). Close an application or a PDF, then try again.";
+    return "Deux fenêtres Orgo sont déjà ouvertes (le maximum, PDF compris). Fermez une candidature ou attendez la fin du PDF, puis réessayez.";
   }
   if (code === "desktop_stopped") {
     return "The Orgo desktop is stopped. Start it, then try again.";
@@ -206,7 +238,7 @@ function launchErrorMessage(err: unknown): string {
 
 /** Each application gets its own Orgo browser: the next one must not inherit
  *  the time left on a previous application's browser. */
-async function launchHeadedBrowser(): Promise<Browser> {
+async function launchHeadedBrowser(): Promise<{ browser: Browser; launchedAt: number }> {
   const { HEADED_APPLY_LAUNCH } = await applyLaunch();
   // Prefer the checkout's shared Orgo launcher; fall back to resolving from apply-scope's sibling.
   let launchCareerOpsBrowser: (options?: ApplyLaunch) => Promise<Browser>;
@@ -223,11 +255,16 @@ async function launchHeadedBrowser(): Promise<Browser> {
     ({ launchCareerOpsBrowser } = browserLaunchMod);
   }
   try {
-    return await launchCareerOpsBrowser({
-      ...HEADED_APPLY_LAUNCH,
-      purpose: HEADED_APPLY_LAUNCH.purpose || "public-navigation",
-      visible: HEADED_APPLY_LAUNCH.visible ?? true,
-      headless: HEADED_APPLY_LAUNCH.headless ?? false,
+    return await launchWhenSlotFrees(async () => {
+      // Taken before each attempt: Orgo's own countdown starts during the launch.
+      const launchedAt = Date.now();
+      const browser = await launchCareerOpsBrowser({
+        ...HEADED_APPLY_LAUNCH,
+        purpose: HEADED_APPLY_LAUNCH.purpose || "public-navigation",
+        visible: HEADED_APPLY_LAUNCH.visible ?? true,
+        headless: HEADED_APPLY_LAUNCH.headless ?? false,
+      });
+      return { browser, launchedAt };
     });
   } catch (err) {
     const wrapped = new Error(launchErrorMessage(err)) as Error & { code?: string };
@@ -255,7 +292,7 @@ export type OpenApplySession = {
 export function listOpenSessions(): OpenApplySession[] {
   const now = Date.now();
   return [...SESSIONS.values()]
-    .filter((s) => now < s.expiresAt)
+    .filter((s) => now < s.expiresAt || s.closeStarted)
     .map(({ id, title, url, createdAt, expiresAt }) => ({ id, title, url, createdAt, expiresAt }));
 }
 
@@ -293,9 +330,8 @@ export async function openSession(url: string, cliId?: string, forceAgent?: bool
   // never reaches Playwright at all.
   await assertSafeApplyUrl(url);
   prune();
-  const openedAt = Date.now();
+  const { browser, launchedAt: openedAt } = await launchHeadedBrowser();
   const expiresAt = openedAt + SESSION_TTL_MS;
-  const browser = await launchHeadedBrowser();
   let context: BrowserContext | undefined;
   let browserClosed = false;
   /** One browser per application: closing the session closes its window. */
@@ -304,6 +340,7 @@ export async function openSession(url: string, cliId?: string, forceAgent?: bool
     browserClosed = true;
     if (context) await context.close().catch(() => {});
     await browser.close().catch(() => {});
+    markBrowserClosed();
   };
   try {
     context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
@@ -506,8 +543,11 @@ export async function openSession(url: string, cliId?: string, forceAgent?: bool
   }
 }
 
+/** The session, unless its window is closing or failed to close: its page is
+ *  gone, so nothing may read or fill it any more. */
 export function getSession(id: string): Session | undefined {
-  return SESSIONS.get(id);
+  const s = SESSIONS.get(id);
+  return s?.closeStarted ? undefined : s;
 }
 
 /** Extract+enrich the current page (used after the drive loop reaches a form). */
@@ -530,7 +570,7 @@ export function isApplicationFormFn(form: ExtractedForm): boolean {
  *  as the checks in openSession do. The streamed drive calls this before its
  *  first step and between steps, so a listed site is never driven. */
 export async function refusedDestination(id: string): Promise<UnsupportedApplySession["unsupported"] | null> {
-  const s = SESSIONS.get(id);
+  const s = getSession(id);
   if (!s) return null;
   const { frame } = await pickFormFrame(s.page);
   return refuseSessionAt(id, s, [s.page.url(), frame.url()]);
@@ -549,7 +589,7 @@ async function refuseSessionAt(id: string, s: Session, hrefs: string[]): Promise
 }
 
 export async function finalizeDrivenSession(id: string, cliId?: string): Promise<{ title: string; fields: ApplyField[]; issues: ApplyIssue[] } | { unsupported: UnsupportedApplySession["unsupported"] } | null> {
-  const s = SESSIONS.get(id);
+  const s = getSession(id);
   if (!s) return null;
   let { frame, form } = await pickFormFrame(s.page);
   // A drive that ended on a refused host must not leave a form to fill there.
@@ -602,12 +642,31 @@ export async function finalizeDrivenSession(id: string, cliId?: string): Promise
   return { title: s.title, fields: s.fields, issues };
 }
 
-export async function closeSession(id: string): Promise<void> {
+/** False when the browser may still be running: the session then stays listed,
+ *  so the user can try again. Concurrent closes share one attempt and result. */
+export function closeSession(id: string): Promise<boolean> {
   const s = SESSIONS.get(id);
-  SESSIONS.delete(id);
-  if (!s) return;
+  if (!s) return Promise.resolve(true);
+  s.closing ??= closeWindow(s).then((closed) => {
+    if (closed) SESSIONS.delete(id);
+    s.closing = undefined;
+    return closed;
+  });
+  return s.closing;
+}
+
+async function closeWindow(s: Session): Promise<boolean> {
+  s.closeStarted = true;
+  // Marked on both sides: a launch may start while Chrome is still closing.
+  markBrowserClosed();
   await s.context.close().catch(() => {});
-  await s.browser?.close().catch(() => {});
+  try {
+    await s.browser?.close();
+  } catch {
+    if (s.browser.isConnected()) return false;
+  }
+  markBrowserClosed();
+  return true;
 }
 
 export type FillStep = { fieldId: string; label: string; ok: boolean; thumb?: string };
@@ -630,7 +689,7 @@ export async function fillSession(
   /** Answers to compare at read-back. Defaults to the map this call typed. */
   readbackAnswers?: Record<string, string>,
 ): Promise<{ steps: FillStep[]; navigated: boolean; issues: ApplyIssue[] }> {
-  const s = SESSIONS.get(id);
+  const s = getSession(id);
   if (!s) throw new Error("apply session not found (it may have expired)");
   if (formHasPassword({ title: s.title, url: s.url, fields: fieldsMeta }) || await pageHasPassword(s.page)) {
     return { steps: [], navigated: false, issues: [{ level: "block", code: "login-wall", message: LOGIN_WALL_MESSAGE }] };
@@ -828,7 +887,7 @@ export async function fillSession(
  *  window was kept OFF-SCREEN during fill, so bringToFront alone wouldn't make it
  *  visible — we reposition it on-screen via CDP first. We never submit. */
 export async function handoffSession(id: string): Promise<void> {
-  const s = SESSIONS.get(id);
+  const s = getSession(id);
   if (!s) throw new Error("apply session not found");
   try {
     const cdp = await s.context.newCDPSession(s.page);

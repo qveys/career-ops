@@ -24,8 +24,8 @@ function checkRoot() {
 }
 
 async function open(t, viewport) {
-  const { launchCareerOpsBrowser } = await import("../../../lib/browser-launch.mjs");
-  const browser = await launchCareerOpsBrowser({ headless: true, purpose: "local-render", localContentOnly: true });
+  const { chromium } = await import("playwright-core");
+  const browser = await chromium.launch({ channel: "chrome", headless: true });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport });
   const errors = [];
