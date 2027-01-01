@@ -1,14 +1,16 @@
 /** Moving protected render scratch files must preserve local resource URLs. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium } from 'playwright';
 import { SANDBOX_DATA_ROOT } from './helpers.mjs';
+import { wrapBrowser } from './helpers/leak-probe-browser.mjs';
 import { toolRequired } from './required-tools.mjs';
-import { renderHtmlToPdf, RENDER_CSP } from '../generate-pdf.mjs';
+import { renderHtmlToPdf, RENDER_CSP, injectRenderCsp } from '../generate-pdf.mjs';
 
 const PDF = Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n'
   + '2 0 obj\n<< /Type /Pages /Count 1 >>\nendobj\n%%EOF');
@@ -173,6 +175,31 @@ for (const noClobber of [false, true]) {
   }
 }
 
+// injectRenderCsp is called on its own, because the normal render reaches some of
+// its branches only after the print-CSS step has already added a <head>.
+test('injectRenderCsp puts exactly one CSP tag first, in every document shape', () => {
+  const tag = /<meta\b[^>]*\bhttp-equiv\s*=\s*["']?content-security-policy["']?[^>]*>/gi;
+  const shapes = {
+    'head': ['<html><head><title>CV</title></head><body>body</body></html>', '<title'],
+    'head with attributes': ['<html lang="en"><head data-x="1" class="c"><title>CV</title></head><body>body</body></html>', '<title'],
+    'upper case tags': ['<HTML><HEAD><TITLE>CV</TITLE></HEAD><BODY>body</BODY></HTML>', '<title'],
+    'doctype and head': ['<!doctype html><html><head><meta charset="utf-8"><base href="https://example.com/"></head><body>body</body></html>', '<meta charset'],
+    '<html> without <head>': ['<html><body>body</body></html>', '<body'],
+    '<html> with attributes, without <head>': ['<html lang="en" class="x"><body>body</body></html>', '<body'],
+    'doctype and <html> without <head>': ['<!doctype html><html><body>body</body></html>', '<body'],
+    'bare fragment': ['<p>body</p>', '<p'],
+    'plain text': ['body', 'body'],
+  };
+  for (const [name, [html, firstContent]] of Object.entries(shapes)) {
+    const out = injectRenderCsp(html);
+    const tags = [...out.matchAll(tag)];
+    assert.equal(tags.length, 1, `${name}: exactly one CSP tag`);
+    assert.ok(tags[0].index < out.toLowerCase().indexOf(firstContent), `${name}: the tag comes before ${firstContent}`);
+    assert.equal(/\bcontent\s*=\s*"([^"]*)"/i.exec(tags[0][0])?.[1], RENDER_CSP, `${name}: the tag carries RENDER_CSP`);
+    assert.ok(out.includes('body'), `${name}: the document content is kept`);
+  }
+});
+
 // End to end: a real Chromium renders a page whose every kind of subresource
 // points at a local HTTP server that counts what it receives. Whatever the
 // route or the CSP do internally, no request may reach that server. Each guard
@@ -237,33 +264,73 @@ for (const noClobber of [false, true]) {
       const origin = `http://127.0.0.1:${server.address().port}`;
       const root = mkdtempSync(join(SANDBOX_DATA_ROOT, 'leak-probe-'));
       let runs = 0;
+      const regime = { bypassCSP, dropRoute };
+      const outside = mkdtempSync(join(tmpdir(), 'leak-probe-outside-'));
+      const bridge = fileURLToPath(new URL('./helpers/leak-probe-orgo-bridge.mjs', import.meta.url));
+      // Every way into the renderer ends in the same renderInPage, so each one
+      // is rendered: options the render branches on, the launcher production
+      // code picks when none is injected, and the shared PDF browser.
+      const ROUTES = [
+        ['', {}, 'injected'],
+        [', with a report number', { reportNum: '7', kind: 'cover' }, 'injected'],
+        [', with an input path', { inputPath: join(root, 'cv-input.html') }, 'injected'],
+        [', with no workspaceRoot option', { workspaceRoot: null }, 'injected'],
+        [', with a baseDir outside the workspace', { baseDir: outside }, 'injected'],
+        [', through the default launcher', {}, 'bridge'],
+        // The shared painter is never used by a protected render (see renderHtmlToPdf).
+        ...(noClobber ? [] : [[', through the shared PDF browser', {}, 'shared']]),
+      ];
+      const docs = leakDocuments(origin);
+      // Every document shape through the plain route; every route on one full document.
+      const plan = [...docs.map((doc) => [doc, ROUTES[0]]), ...ROUTES.slice(1).map((route) => [docs[0], route])];
+      const saved = { regime: process.env.LEAK_PROBE_REGIME, module: process.env.ORGO_BROWSER_MODULE, shared: process.env.CAREER_OPS_PDF_SHARED, socket: process.env.CAREER_OPS_PDF_SOCKET, index: process.env.CAREER_OPS_PDF_INDEX, verify: process.env.CAREER_OPS_PDF_VERIFY };
+      const restoreEnv = () => {
+        for (const [key, value] of [['LEAK_PROBE_REGIME', saved.regime], ['ORGO_BROWSER_MODULE', saved.module], ['CAREER_OPS_PDF_SHARED', saved.shared], ['CAREER_OPS_PDF_SOCKET', saved.socket], ['CAREER_OPS_PDF_INDEX', saved.index], ['CAREER_OPS_PDF_VERIFY', saved.verify]]) {
+          if (value === undefined) delete process.env[key]; else process.env[key] = value;
+        }
+        delete globalThis.__leakProbeRegime;
+      };
       try {
-        for (const [shape, html] of leakDocuments(origin)) {
-          for (const extra of [{}, { reportNum: '7', kind: 'cover' }, { inputPath: join(root, 'cv-input.html') }]) {
-            seen.length = 0;
-            runs += 1; // noClobber refuses to replace an existing PDF: one file per render
-            await renderHtmlToPdf(html, join(root, `cv-${runs}.pdf`), {
-              workspaceRoot: root, baseDir: root, noClobber, format: 'a4', ...extra,
-              launchBrowser: async () => ({
-                async newContext(options) {
-                  const context = await browser.newContext({ ...options, ...(bypassCSP ? { bypassCSP: true } : {}) });
-                  if (dropRoute) {
-                    const newPage = context.newPage.bind(context);
-                    context.newPage = async () => { const page = await newPage(); page.route = async () => {}; return page; };
-                  }
-                  return context;
-                },
-                async close() {}, // The test owns this shared browser.
-              }),
-            });
-            const label = `${shape}${extra.reportNum ? ', with a report number' : ''}${extra.inputPath ? ', with an input path' : ''}`;
-            if (expectLeak) {
-              assert.ok(seen.length >= 5, `${label}: with no guard the probe must see several requests, saw ${JSON.stringify(seen)}`);
-              for (const name of ['sheet.css', 'pic.svg']) assert.ok(seen.includes(name) || shape === 'bare fragment' && name === 'sheet.css', `${label}: the probe sees ${name}`);
-            } else {
-              const leaked = bypassCSP && !dropRoute ? seen.filter((name) => !ROUTE_BLIND.includes(name)) : seen;
-              assert.deepEqual(leaked, [], `${label}: requests reached the local server: ${JSON.stringify(seen)}`);
+        for (const [[shape, html], [suffix, extra, launch]] of plan) {
+          seen.length = 0;
+          runs += 1; // noClobber refuses to replace an existing PDF: one file per render
+          const options = { workspaceRoot: root, baseDir: root, noClobber, format: 'a4', ...extra };
+          if (options.workspaceRoot === null) delete options.workspaceRoot;
+          let painter;
+          try {
+            if (launch === 'injected') options.launchBrowser = async () => wrapBrowser(browser, regime);
+            if (launch === 'bridge') {
+              process.env.ORGO_BROWSER_MODULE = bridge;
+              globalThis.__leakProbeRegime = regime;
             }
+            if (launch === 'shared') {
+              // The client starts the real painter process itself and hands it this
+              // environment: its launcher is the probe bridge, with the same regime.
+              const socketDir = realpathSync(mkdtempSync(join(tmpdir(), 'leak-probe-sock-')));
+              chmodSync(socketDir, 0o755);
+              painter = { dir: socketDir, socket: join(socketDir, 'pdf.sock') };
+              Object.assign(process.env, {
+                ORGO_BROWSER_MODULE: bridge, LEAK_PROBE_REGIME: JSON.stringify(regime),
+                CAREER_OPS_PDF_SHARED: '1', CAREER_OPS_PDF_SOCKET: painter.socket,
+                CAREER_OPS_PDF_INDEX: join(root, 'pdf-index.tsv'), CAREER_OPS_PDF_VERIFY: 'off',
+              });
+            }
+            await renderHtmlToPdf(html, join(root, `cv-${runs}.pdf`), options);
+          } finally {
+            restoreEnv();
+            if (painter) {
+              // Stop the painter this run started, found by its own pid file.
+              try { process.kill(Number(readFileSync(`${painter.socket}.pid`, 'utf8'))); } catch { /* already gone */ }
+              rmSync(painter.dir, { recursive: true, force: true });
+            }
+          }
+          const label = `${shape}${suffix}`;
+          if (expectLeak) {
+            assert.ok(seen.length >= 5, `${label}: with no guard the probe must see several requests, saw ${JSON.stringify(seen)}`);
+            for (const name of ['sheet.css', 'pic.svg']) assert.ok(seen.includes(name) || shape === 'bare fragment' && name === 'sheet.css', `${label}: the probe sees ${name}`);
+          } else {
+            const leaked = bypassCSP && !dropRoute ? seen.filter((name) => !ROUTE_BLIND.includes(name)) : seen;
+            assert.deepEqual(leaked, [], `${label}: requests reached the local server: ${JSON.stringify(seen)}`);
           }
         }
       } finally {
@@ -272,6 +339,7 @@ for (const noClobber of [false, true]) {
         server.closeAllConnections?.();
         await new Promise((resolveClose) => server.close(resolveClose));
         rmSync(root, { recursive: true, force: true });
+        rmSync(outside, { recursive: true, force: true });
       }
     });
   }
