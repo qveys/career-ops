@@ -6,8 +6,6 @@ import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
-// Keep escapes in the literal branches disjoint from the other characters.
-const TOKEN = /\/\*[^]*?\*\/|\/\/[^\n]*|`(?:\\[\s\S]|[^`\\])*`|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/g;
 const CALL = /\b(chromium|firefox|webkit)\s*(?:\?\.|\.\s*)(launch|launchPersistentContext|connect|connectOverCDP)\s*(?:\?\.)?\s*\(|\b(chromium|firefox|webkit)\s*\[\s*["'](launch|launchPersistentContext|connect|connectOverCDP)["']\s*\]\s*(?:\?\.)?\s*\(/g;
 const IMPORT = /\b(?:from\s*["']|import\s*\(\s*["']|import\s*["']|require\s*\(\s*["'])(playwright(?:-core)?)(?:\/[\w/-]+)?["']/g;
 // Named production imports: the hardened proxy wraps all remote navigation,
@@ -20,67 +18,30 @@ const ALLOWED_IMPORTS = new Map([
   ['playwright.cv.config.mjs', 'visual test configuration'],
 ]);
 
-function executableText(source) {
-  // Preserve ${...} expressions rather than blanking the entire template.
-  let out = '', i = 0;
-  while (i < source.length) {
-    const chunk = source.slice(i);
-    if (chunk.startsWith('`')) {
-      out += ' ';
-      i++;
-      while (i < source.length) {
-        if (source[i] === '\\') { out += '  '; i += 2; continue; }
-        if (source[i] === '`') { out += ' '; i++; break; }
-        if (source[i] === '$' && source[i + 1] === '{') {
-          out += '  '; i += 2;
-          let depth = 1;
-          const start = i;
-          while (i < source.length && depth) {
-            if (source[i] === '{') depth++;
-            if (source[i] === '}') depth--;
-            i++;
-          }
-          out += executableText(source.slice(start, i - 1)) + ' ';
-          continue;
-        }
-        out += source[i] === '\n' ? '\n' : ' ';
-        i++;
-      }
-      continue;
-    }
-    const match = chunk.match(/^(?:\/\*[^]*?\*\/|\/\/[^\n]*|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')/);
-    if (match) {
-      out += match[0].replace(/[^\n]/g, ' ');
-      i += match[0].length;
-    } else { out += source[i]; i++; }
-  }
-  return out;
-}
-
 function violations(source) {
-  const code = executableText(source);
-  const calls = [...code.matchAll(CALL)].map(m => `${m[1] || m[3]}.${m[2] || m[4]}`);
-  // Bracket property literals were masked as strings; restore only the
-  // identifiers within brackets, never arbitrary quoted content.
-  const bracketCode = source.replace(/\/\*[^]*?\*\/|\/\/[^\n]*|`(?:\\[\s\S]|[^`\\])*`/g, match => match.replace(/[^\n]/g, ' '));
-  const BRACKET_CALL = /\b(chromium|firefox|webkit)\s*\[\s*["'](launch|launchPersistentContext|connect|connectOverCDP)["']\s*\]\s*(?:\?\.)?\s*\(/g;
-  for (const m of bracketCode.matchAll(BRACKET_CALL)) calls.push(`${m[1]}.${m[2]}`);
+  // Keep strings and templates intact: a stray quote must not hide a later call.
+  const callCode = source.replace(/^\s*(?:\/\/|\/\*|\*)[^\n]*/gm, '');
+  const calls = [...callCode.matchAll(CALL)].map(m => `${m[1] || m[3]}.${m[2] || m[4]}`);
   // Imports need their string specifiers: strip comments and template bodies,
   // not quoted module names. Type-only imports are excluded below.
   const importCode = source.replace(/\/\*[^]*?\*\/|\/\/[^\n]*/g, match => match.replace(/[^\n]/g, ' '));
   const imports = [...importCode.matchAll(IMPORT)].filter(m => {
-    const preceding = importCode.slice(Math.max(0, m.index - 120), m.index);
-    return !/\bimport\s+type\b|\bexport\s+type\b|\bimport\s*\{[^}]*\btype\s+\w+(?:\s*,\s*type\s+\w+)*\s*\}\s*$/.test(preceding);
+    const declaration = importCode.slice(Math.max(0, importCode.lastIndexOf('import ', m.index), importCode.lastIndexOf('export ', m.index)), m.index);
+    return !/^(?:import|export)\s+type\b/.test(declaration)
+      && !/^(?:import|export)\s*\{\s*(?:type\s+\w+\s*,\s*)*type\s+\w+\s*\}\s*$/.test(declaration);
   }).map(m => m[1]);
   return { calls, imports };
 }
 
-test('tracked production files never launch/attach a browser or import Playwright directly', () => {
+function productionFiles() {
   const files = execFileSync('git', ['ls-files', '-z', '--', '*.mjs', '*.js', '*.ts', '*.tsx'], { cwd: ROOT, encoding: 'utf8' }).split('\0').filter(Boolean);
   assert.ok(files.length > 0);
+  return files.filter(file => !file.split('/').some(part => part === 'tests' || part === '__tests__') && !/(?:^|\/)\S*\.test\.[cm]?[jt]sx?$/.test(file));
+}
+
+test('tracked production files never launch/attach a browser or import Playwright directly', () => {
   const findings = [];
-  for (const file of files) {
-    if (file.split('/').some(part => part === 'tests' || part === '__tests__') || /(?:^|\/)\S*\.test\.[cm]?[jt]sx?$/.test(file)) continue;
+  for (const file of productionFiles()) {
     const { calls, imports } = violations(readFileSync(`${ROOT}/${file}`, 'utf8'));
     for (const call of calls) findings.push(`${file}: ${call}`);
     for (const name of imports) if (!ALLOWED_IMPORTS.has(file)) findings.push(`${file}: import ${name}`);
@@ -99,4 +60,16 @@ test('scanner catches optional, bracket and template calls and real imports', ()
   assert.deepEqual(violations('/* chromium.' + 'launch() */ // firefox.connect()'), { calls: [], imports: [] });
   assert.deepEqual(violations("import { chromium } from 'playwright';").imports, ['playwright']);
   assert.deepEqual(violations("import type { Page } from 'playwright-core';").imports, []);
+  assert.deepEqual(violations("import { type Page, type Browser } from 'playwright-core';").imports, []);
+  assert.deepEqual(violations("import { x, type Y } from './types';\nimport { chromium } from 'playwright';").imports, ['playwright']);
+});
+
+test('every production file detects an appended call and forbidden import in memory', () => {
+  const call = ['chromium', 'launch'].join('.');
+  const appended = `\n${call}({});\nimport { chromium } from 'playwright';\n`;
+  for (const file of productionFiles()) {
+    const { calls, imports } = violations(readFileSync(`${ROOT}/${file}`, 'utf8') + appended);
+    assert.ok(calls.includes(call), `${file}: appended call was hidden`);
+    assert.ok(imports.includes('playwright'), `${file}: appended import was hidden`);
+  }
 });
