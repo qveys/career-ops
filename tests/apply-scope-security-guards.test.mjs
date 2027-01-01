@@ -1,4 +1,5 @@
-// tests/apply-scope-security-guards.test.mjs — Orgo-only apply launch options.
+// tests/apply-scope-security-guards.test.mjs — Orgo-only apply launch options
+// and regression tests for apply-scope.mjs guardrails, timeout bounds and CLI arity.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -21,6 +22,9 @@ test('freshLaunchOptions refuses local Chrome/CDP knobs and invalid Orgo options
     { ttlS: 3601 },
     { timeout: -1 },
     { timeout: Number.NaN },
+    { timeout: Number.POSITIVE_INFINITY },
+    { timeout: 2_147_483_648 },
+    { timeout: '5000' },
   ]) {
     assert.throws(() => freshLaunchOptions(options), ApplyScopeError, `expected reject for ${JSON.stringify(options)}`);
   }
@@ -35,8 +39,41 @@ test('freshLaunchOptions refuses local Chrome/CDP knobs and invalid Orgo options
   assert.equal(Object.hasOwn(safe, 'args'), false);
 });
 
-test('apply-scope CLI rejects unknown commands and accepts --help', () => {
+test('freshLaunchOptions blocks sandbox-disabling, web-security, proxy, NUL/non-string args, and invalid timeouts', () => {
   for (const args of [
+    ['--no-sandbox'],
+    ['--disable-setuid-sandbox'],
+    ['--disable-namespace-sandbox'],
+    ['--disable-web-security'],
+    ['--allow-file-access-from-files'],
+    ['--allow-running-insecure-content'],
+    ['--ignore-certificate-errors'],
+    ['--proxy-server=http://127.0.0.1:8080'],
+    ['--proxy-pac-url=http://127.0.0.1/pac'],
+    ['--host-resolver-rules=MAP * 127.0.0.1'],
+    ['--host-rules=MAP * 127.0.0.1'],
+    ['--js-flags=--expose-gc'],
+    ['  --no-sandbox  '],
+    ['--foo\u0000bar'],
+    [''],
+    [123],
+  ]) {
+    assert.throws(() => freshLaunchOptions({ args }), ApplyScopeError, `expected reject for args=${JSON.stringify(args)}`);
+  }
+
+  for (const timeout of [-1, Number.NaN, Number.POSITIVE_INFINITY, 2_147_483_648, '5000']) {
+    assert.throws(() => freshLaunchOptions({ timeout }), ApplyScopeError, `expected reject for timeout=${String(timeout)}`);
+  }
+});
+
+test('apply-scope CLI enforces exact arity and rejects --help combined with extra arguments', () => {
+  for (const args of [
+    ['--help', '--bogus'],
+    ['root', '--help'],
+    ['root', 'extra'],
+    ['launch-options', 'extra'],
+    ['check-path'],
+    ['check-path', 'a', 'b'],
     ['bogus'],
     [],
   ]) {
@@ -49,18 +86,11 @@ test('apply-scope CLI rejects unknown commands and accepts --help', () => {
     assert.match(res.stderr, /Usage: node apply-scope\.mjs/);
   }
 
-  const missingPath = spawnSync(process.execPath, [SCRIPT, 'check-path'], {
+  const help = spawnSync(process.execPath, [SCRIPT, '--help'], {
     cwd: ROOT,
     encoding: 'utf8',
     timeout: 30_000,
   });
-  assert.equal(missingPath.status, 1);
-
-  const help = spawnSync(process.execPath, [SCRIPT, '--help', '--bogus'], {
-    cwd: ROOT,
-    encoding: 'utf8',
-    timeout: 30_000,
-  });
-  assert.equal(help.status, 0, 'help short-circuits even with extra args');
+  assert.equal(help.status, 0);
   assert.match(help.stdout, /Usage: node apply-scope\.mjs/);
 });
