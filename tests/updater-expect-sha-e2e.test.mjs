@@ -41,6 +41,8 @@ try {
     mkdirSync(dirname(join(inst, f)), { recursive: true });
     cpSync(src, join(inst, f));
   }
+  // The installation under test is not a fork-managed checkout.
+  rmSync(join(inst, '.orgo-managed'), { force: true });
   git(inst, 'init', '-q', '-b', 'main');
   git(inst, 'add', '-A');
   git(inst, 'commit', '-q', '-m', 'installed');

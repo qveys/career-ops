@@ -61,6 +61,8 @@ try {
     mkdirSync(dirname(join(inst, f)), { recursive: true });
     cpSync(src, join(inst, f));
   }
+  // This fixture models an upstream-managed install, not the Orgo fork.
+  rmSync(join(inst, '.orgo-managed'), { force: true });
   const USER_NOTE = 'e2e-user-notes/notes.md';
   mkdirSync(join(inst, 'e2e-user-notes'));
   writeFileSync(join(inst, USER_NOTE), 'committed note\n');

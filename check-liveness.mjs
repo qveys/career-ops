@@ -479,10 +479,13 @@ async function main() {
           }
           result = 'uncertain';
           code = 'browser_unavailable';
-          const fix = err?.code === 'ERR_MODULE_NOT_FOUND'
-            ? 'run `npm install`'
-            : (err?.code ? 'start the Orgo desktop and re-run' : playwrightInstallHint());
-          reason = `browser unavailable (${String(err?.message ?? err).split('\n')[0]}); ${fix}, and re-run`;
+          // A missing Orgo bridge is not a missing Playwright dependency.
+          // Never recommend a local browser fallback for public navigation.
+          const message = String(err?.message ?? err).split('\n')[0];
+          const fix = /orgo-browser|Orgo/.test(message)
+            ? 'start the Orgo desktop and re-run'
+            : (err?.code === 'ERR_MODULE_NOT_FOUND' ? 'run `npm install`' : playwrightInstallHint());
+          reason = `browser unavailable: Orgo desktop unavailable (${message}); ${fix}`;
           break;
         }
       }

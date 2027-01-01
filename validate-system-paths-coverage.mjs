@@ -103,7 +103,9 @@ const RECONCILED_NOT_CHECKED_OUT = ['.gitignore'];
 // `system-files-changed` on every install in the world, with no `apply` able
 // to clear it for long (#4062). Excluded rather than shipped: the fix is that
 // installs stop tracking a ledger they never use.
-const REPO_ONLY = ['SIGNATURES.md'];
+// Fork policy must never be shipped by the upstream updater to other installs.
+// It belongs to this repository and is applied only by its CLI guard.
+const REPO_ONLY = ['SIGNATURES.md', '.orgo-managed'];
 
 // Trees that live in the repo but deliberately OUTSIDE the updater's world:
 // web/ is the experimental web UI — its own release-please component, never
