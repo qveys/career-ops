@@ -101,6 +101,21 @@ function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--
   writeFileSync(join(dir, 'portals.yml'), portals);
   const preload = join(dir, 'fake-fetch.mjs');
   writeFileSync(preload, PRELOAD);
+  // --verify launches its browser through launchCareerOpsBrowser (Orgo). A unit
+  // test must never open the real desktop: hand it a fake whose pages refuse to
+  // navigate, so an offer only the browser could judge stays unverified.
+  const fakeOrgo = join(dir, 'fake-orgo.mjs');
+  writeFileSync(fakeOrgo, [
+    'const page = {',
+    "  goto: async () => { throw new Error('fake Orgo: navigation refused'); },",
+    '  waitForTimeout: async () => {}, url: () => "about:blank", close: async () => {},',
+    '  setDefaultTimeout() {}, setDefaultNavigationTimeout() {}, on() {}, route: async () => {},',
+    '};',
+    'const context = { newPage: async () => page, route: async () => {}, close: async () => {}, setDefaultTimeout() {}, setDefaultNavigationTimeout() {} };',
+    'export async function launchOrgoBrowser() {',
+    '  return { newContext: async () => context, newPage: async () => page, close: async () => {}, isConnected: () => true, on() {} };',
+    '}',
+  ].join('\n'));
   const log = join(dir, 'requests.log');
   const env = { ...process.env };
   for (const name of Object.keys(env)) if (name.toUpperCase().startsWith('CAREER_OPS_')) delete env[name];
@@ -118,6 +133,7 @@ function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--
       CAREER_OPS_ROOT: dir,
       CAREER_OPS_PORTALS: join(dir, 'portals.yml'),
       CAREER_OPS_HTTP_CACHE: '0',
+      ORGO_BROWSER_MODULE: fakeOrgo,
       FAKE_LOG: log,
       FAKE_GH: JSON.stringify(GREENHOUSE),
       FAKE_INDEX: JSON.stringify(indexBody),

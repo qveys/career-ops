@@ -61,6 +61,10 @@ export const chromium = {
     close: async () => {},
   }),
 };
+export async function launchOrgoBrowser() {
+  const { launch } = chromium;
+  return launch();
+}
 `);
 const hooks = join(dir, 'hooks.mjs');
 writeFileSync(hooks, `
@@ -90,7 +94,7 @@ const dom = (title, body, pageTitle = title) => ({ title, text: body, anchors: [
 function extract({ url = POSTING, responseUrl = url, status = 200, landedUrl = null, landedStatus = 200, raw, replaceStateTo = null, noNavigationTiming = false }) {
   const r = spawnSync(NODE, ['--import', pathToFileURL(register).href, join(ROOT, 'browser-extract.mjs'), url], {
     cwd: dir, encoding: 'utf8', timeout: 60000,
-    env: { ...process.env, FAKE_PAGE: JSON.stringify({ responseUrl, status, landedUrl, landedStatus, raw, replaceStateTo, noNavigationTiming }) },
+    env: { ...process.env, ORGO_BROWSER_MODULE: fake, FAKE_PAGE: JSON.stringify({ responseUrl, status, landedUrl, landedStatus, raw, replaceStateTo, noNavigationTiming }) },
   });
   let error = null;
   try { error = JSON.parse(r.stderr.split('\n').find((l) => l.startsWith('{')) || 'null'); } catch { /* not JSON */ }
