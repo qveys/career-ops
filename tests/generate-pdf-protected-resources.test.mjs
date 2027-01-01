@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium } from 'playwright';
@@ -160,6 +161,97 @@ for (const noClobber of [false, true]) {
           'form-action': ["'none'"],
         });
       } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+  }
+}
+
+// End to end: a real Chromium renders a page whose every kind of subresource
+// points at a local HTTP server that counts what it receives. Whatever the
+// route or the CSP do internally, no request may reach that server. Each guard
+// is also tried alone (the other one neutralised), so losing one cannot hide
+// behind the other; a control run with both neutralised must reach the server,
+// otherwise the probe would prove nothing.
+// Playwright's page.route does not see a rel=prefetch request, so with the CSP
+// bypassed that one request is expected; the CSP (default-src 'none') is what
+// stops it, and the 'CSP only' regime below proves it does.
+const ROUTE_BLIND = ['prefetch.bin'];
+// (A meta refresh is left out on purpose: a blocked navigation replaces the page
+// with an error page and fails the render itself, it does not leak.)
+const LEAK_PATHS = ['sheet.css', 'import.css', 'font.woff2', 'bg.png', 'pic.svg', 'set.png', 'frame.html', 'object.svg',
+  'embed.svg', 'video.mp4', 'poster.png', 'audio.mp3', 'script.js', 'icon.png', 'prefetch.bin'];
+const leakDocuments = (origin) => {
+  const u = (name) => `${origin}/${name}`;
+  const head = `<link rel="stylesheet" href="${u('sheet.css')}"><style>@import url(${u('import.css')});`
+    + ` @font-face { font-family: leak; src: url(${u('font.woff2')}); } body { background: url(${u('bg.png')}); font-family: leak; }</style>`
+    + `<link rel="icon" href="${u('icon.png')}"><link rel="prefetch" href="${u('prefetch.bin')}">`
+;
+  const body = `<img src="${u('pic.svg')}"><img srcset="${u('set.png')} 1x"><iframe src="${u('frame.html')}"></iframe>`
+    + `<object data="${u('object.svg')}"></object><embed src="${u('embed.svg')}"><video src="${u('video.mp4')}" poster="${u('poster.png')}"></video>`
+    + `<audio src="${u('audio.mp3')}"></audio><script src="${u('script.js')}"></script><p>CV</p>`;
+  return [
+    ['full document, resources in <head>', `<!doctype html><html><head>${head}</head><body>${body}</body></html>`],
+    ['bare fragment', `<style>@import url(${u('import.css')});</style>${body}`],
+  ];
+};
+const LEAK_REGIMES = [
+  // [name, context gets bypassCSP, page.route is a no-op, the probe must see requests]
+  ['both guards (production)', false, false, false],
+  ['route only (CSP bypassed)', true, false, false],
+  ['CSP only (route removed)', false, true, false],
+  ['control: neither guard', true, true, true],
+];
+for (const noClobber of [false, true]) {
+  for (const [regime, bypassCSP, dropRoute, expectLeak] of LEAK_REGIMES) {
+    test(`${noClobber ? 'protected' : 'ordinary'} render, ${regime}: ${expectLeak ? 'the probe sees requests' : 'no request reaches a local server'}`, {
+      skip: process.platform === 'win32' && 'Protected writes require POSIX',
+    }, async (t) => {
+      let browser;
+      try { browser = await chromium.launch({ headless: true }); }
+      catch (error) {
+        if (toolRequired('browser')) throw error;
+        t.skip(`Chromium unavailable: ${error.message.split('\n')[0]}`);
+        return;
+      }
+      const seen = [];
+      const server = createServer((req, res) => { seen.push(req.url.split('?')[0].slice(1)); res.writeHead(200, { 'content-type': 'text/plain', 'access-control-allow-origin': '*' }); res.end('x'); });
+      await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+      const origin = `http://127.0.0.1:${server.address().port}`;
+      const root = mkdtempSync(join(SANDBOX_DATA_ROOT, 'leak-probe-'));
+      let runs = 0;
+      try {
+        for (const [shape, html] of leakDocuments(origin)) {
+          for (const extra of [{}, { reportNum: '7', kind: 'cover' }]) {
+            seen.length = 0;
+            runs += 1; // noClobber refuses to replace an existing PDF: one file per render
+            await renderHtmlToPdf(html, join(root, `cv-${runs}.pdf`), {
+              workspaceRoot: root, baseDir: root, noClobber, format: 'a4', ...extra,
+              launchBrowser: async () => ({
+                async newContext(options) {
+                  const context = await browser.newContext({ ...options, ...(bypassCSP ? { bypassCSP: true } : {}) });
+                  if (dropRoute) {
+                    const newPage = context.newPage.bind(context);
+                    context.newPage = async () => { const page = await newPage(); page.route = async () => {}; return page; };
+                  }
+                  return context;
+                },
+                async close() {}, // The test owns this shared browser.
+              }),
+            });
+            const label = `${shape}${extra.reportNum ? ', with a report number' : ''}`;
+            if (expectLeak) {
+              assert.ok(seen.length >= 5, `${label}: with no guard the probe must see several requests, saw ${JSON.stringify(seen)}`);
+              for (const name of ['sheet.css', 'pic.svg']) assert.ok(seen.includes(name) || shape === 'bare fragment' && name === 'sheet.css', `${label}: the probe sees ${name}`);
+            } else {
+              const leaked = bypassCSP && !dropRoute ? seen.filter((name) => !ROUTE_BLIND.includes(name)) : seen;
+              assert.deepEqual(leaked, [], `${label}: requests reached the local server: ${JSON.stringify(seen)}`);
+            }
+          }
+        }
+      } finally {
+        await browser.close();
+        await new Promise((resolveClose) => server.close(resolveClose));
         rmSync(root, { recursive: true, force: true });
       }
     });
