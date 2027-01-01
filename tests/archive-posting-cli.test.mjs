@@ -7,8 +7,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { chromium } from 'playwright';
-import { browserLaunchOptions } from '../lib/browser-launch.mjs';
 import { localToday } from '../lib/local-today.mjs';
 import { refused } from './helpers/refusal.mjs';
 import { toolRequired } from './required-tools.mjs';
@@ -91,7 +89,10 @@ test('arguments that cannot be honored are refused', async () => {
   }
 });
 
-const canLaunch = await chromium.launch(browserLaunchOptions()).then(async (browser) => { await browser.close(); return true; }, () => false);
+// The run below launches the browser through the test-only Orgo bridge, so that
+// is the launcher whose availability decides whether the test can run.
+const { launchOrgoBrowser } = await import('./ci-orgo-browser.mjs');
+const canLaunch = await launchOrgoBrowser().then(async (browser) => { await browser.close(); return true; }, () => false);
 
 test('a real run saves the rendered posting', { skip: !toolRequired('browser') && !canLaunch && 'Chromium is not installed' }, async () => {
   const saved = await archive(['--report=7', URL_1], { node: ['--import', OFFLINE] });

@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { pass, fail, rmSync, ROOT, NODE } from './helpers.mjs';
 import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
 import { prepareCvSelection, selectionDigest } from '../lib/profile-cv-selection.mjs';
@@ -74,7 +74,7 @@ function withFixture(run) {
       '--payload', 'base.json', '--selection', 'selection.json', '--prepared', 'prepared.json',
       '--html', destinations.html || 'output/cv-v1.html', '--pdf', destinations.pdf || 'output/cv-v1.pdf', ...extra], {
       cwd: root, encoding: 'utf8', timeout: 60_000,
-      env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: '', CAREER_OPS_TRACKER: '', CAREER_OPS_PROFILE: '',
+      env: { ...process.env, ORGO_BROWSER_MODULE: fileURLToPath(new URL('./ci-orgo-browser.mjs', import.meta.url)), CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: '', CAREER_OPS_TRACKER: '', CAREER_OPS_PROFILE: '',
         NODE_OPTIONS: `--import=${pathToFileURL(join(root, 'offline-browser.mjs')).href}`,
         PROFILE_TEST_ROOT: root, ...overrides },
     });
@@ -103,7 +103,7 @@ function withFixture(run) {
     save('config/cv-facts.json', { allow_metrics: [], allow_facts: [], forbidden_phrases: [], warn_phrases: [] });
     prepare();
     // Keep every workflow component real except the final browser. The double
-    // records page.goto's actual file, after PDF normalization and fact gates.
+    // records the document given to page.setContent, after PDF normalization and fact gates.
     writeFileSync(join(root, 'offline-browser.mjs'), `
 import http from 'node:http';
 import https from 'node:https';
@@ -162,7 +162,9 @@ const { chromium } = await import(${JSON.stringify(pathToFileURL(join(ROOT, 'nod
 chromium.launch = async () => {
   writeFileSync(root + '/browser-launched', 'yes');
   return { async newPage() { return {
-    async goto(url) { writeFileSync(root + '/rendered.html', readFileSync(fileURLToPath(url))); },
+    async goto() {},
+    // The render sets the document in place (Orgo cannot read host files).
+    async setContent(html) { writeFileSync(root + '/rendered.html', html); },
     async evaluate(_callback, value) { if (value?.html) return value.html; }, async pdf() {
       if (process.env.PROFILE_TEST_RACE_PDF === '1') {
         writeFileSync(root + '/output/cv-v1.pdf', 'competing PDF', { flag: 'wx' });
@@ -286,7 +288,7 @@ check('PDF source enforcement rejects fact-check bypass and unsupported batch co
   ]) withFixture(f => {
     const result = spawnSync(NODE, [join(ROOT, 'generate-pdf.mjs'), ...args], {
       cwd: f.root, encoding: 'utf8', timeout: 60_000,
-      env: { ...process.env, CAREER_OPS_ROOT: f.root, CAREER_OPS_DATA_DIR: '', CAREER_OPS_TRACKER: '', CAREER_OPS_PROFILE: '',
+      env: { ...process.env, ORGO_BROWSER_MODULE: fileURLToPath(new URL('./ci-orgo-browser.mjs', import.meta.url)), CAREER_OPS_ROOT: f.root, CAREER_OPS_DATA_DIR: '', CAREER_OPS_TRACKER: '', CAREER_OPS_PROFILE: '',
         NODE_OPTIONS: `--import=${pathToFileURL(join(f.root, 'offline-browser.mjs')).href}`, PROFILE_TEST_ROOT: f.root },
     });
     assert.equal(result.status, 1, describeSpawn(result));
