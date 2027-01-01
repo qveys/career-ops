@@ -65,6 +65,7 @@ const GUARD_DOCUMENTS = [
   ['full document', '<!doctype html><html><head></head><body><img src="photo.svg"><p>CV</p></body></html>', true],
   ['<html> without <head>, no baseDir', '<html><body><img src="photo.svg"><p>CV</p></body></html>', false],
   ['bare fragment', '<img src="photo.svg"><p>CV</p>', true],
+  ['<head> opening with <meta charset> and <base>', '<!doctype html><html><head><meta charset="utf-8"><base href="https://example.com/"><title>CV</title></head><body><img src="photo.svg"><p>CV</p></body></html>', true],
 ];
 for (const noClobber of [false, true]) {
   for (const [shape, document, withBaseDir] of GUARD_DOCUMENTS) {
@@ -135,6 +136,10 @@ for (const noClobber of [false, true]) {
         const tags = [...setHtml.matchAll(/<meta\b[^>]*\bhttp-equiv\s*=\s*["']?content-security-policy["']?[^>]*>/gi)];
         assert.equal(tags.length, 1, 'the document carries exactly one CSP tag');
         assert.ok(tags[0].index < setHtml.indexOf('<img'), 'the CSP tag comes before any resource');
+        for (const earlier of ['<meta charset', '<base', '<title', '<link', '<style']) {
+          const at = setHtml.toLowerCase().indexOf(earlier);
+          assert.ok(at === -1 || tags[0].index < at, `the CSP tag comes before ${earlier}`);
+        }
         const body = setHtml.search(/<body\b/i);
         assert.ok(body === -1 || tags[0].index < body, 'the CSP tag is not inside <body>');
         assert.ok(!/<!--(?:(?!-->)[\s\S])*Content-Security-Policy/i.test(setHtml.slice(0, tags[0].index + tags[0][0].length)), 'the CSP tag is not inside a comment');
@@ -193,6 +198,7 @@ const leakDocuments = (origin) => {
   return [
     ['full document, resources in <head>', `<!doctype html><html><head>${head}</head><body>${body}</body></html>`],
     ['bare fragment', `<style>@import url(${u('import.css')});</style>${body}`],
+    ['<head> opening with <meta charset> and <base>', `<!doctype html><html><head><meta charset="utf-8"><base href="${origin}/">${head}</head><body>${body}</body></html>`],
   ];
 };
 const LEAK_REGIMES = [
