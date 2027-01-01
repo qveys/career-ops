@@ -196,15 +196,18 @@ function markBrowserClosed(): void {
 }
 
 /** Retry a launch refused as busy, only while a browser closed here may still
- *  be stopping. With no recent close the slots are really taken: fail at once. */
+ *  be stopping. With no recent close the slots are really taken: fail at once.
+ *  `deadline` bounds the whole wait, however many other windows close meanwhile. */
 async function launchWhenSlotFrees<B>(launch: () => Promise<B>): Promise<B> {
+  const deadline = Date.now() + SLOT_RELEASE_MS;
   for (;;) {
     try {
       return await launch();
     } catch (err) {
       const closedAt = globalThis.__coApplyClosedAt;
       const busy = (err as { code?: unknown })?.code === "session_busy";
-      if (!busy || closedAt === undefined || Date.now() - closedAt >= SLOT_RELEASE_MS) throw err;
+      const now = Date.now();
+      if (!busy || closedAt === undefined || now - closedAt >= SLOT_RELEASE_MS || now + SLOT_RETRY_MS > deadline) throw err;
       await new Promise((resolve) => setTimeout(resolve, SLOT_RETRY_MS));
     }
   }
@@ -635,15 +638,25 @@ export async function finalizeDrivenSession(id: string, cliId?: string): Promise
   return { title: s.title, fields: s.fields, issues };
 }
 
-export async function closeSession(id: string): Promise<void> {
+/** False when the browser may still be running: the session then stays listed,
+ *  so the user can try to close it again. */
+export async function closeSession(id: string): Promise<boolean> {
   const s = SESSIONS.get(id);
   SESSIONS.delete(id);
-  if (!s) return;
+  if (!s) return true;
   // Marked on both sides: a launch may start while Chrome is still closing.
   markBrowserClosed();
   await s.context.close().catch(() => {});
-  await s.browser?.close().catch(() => {});
+  try {
+    await s.browser?.close();
+  } catch {
+    if (s.browser.isConnected()) {
+      SESSIONS.set(id, s);
+      return false;
+    }
+  }
   markBrowserClosed();
+  return true;
 }
 
 export type FillStep = { fieldId: string; label: string; ok: boolean; thumb?: string };

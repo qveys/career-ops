@@ -9,6 +9,9 @@ export const dynamic = "force-dynamic";
 export async function POST(req: Request) {
   const body = await readJsonObject<{ sessionId?: string }>(req);
   if (!body) return Response.json({ ok: false }, { status: 400 });
-  if (body.sessionId) await closeSession(body.sessionId).catch(() => {});
+  if (body.sessionId) {
+    const closed = await closeSession(body.sessionId).catch(() => false);
+    if (!closed) return Response.json({ ok: false }, { status: 502 });
+  }
   return Response.json({ ok: true });
 }

@@ -477,10 +477,17 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
   agentFillRef.current = agentFill;
 
   const closeBusySession = useCallback(async (id: string) => {
+    const gen = generation.current;
+    let closed = false;
     try {
       const r = await fetch("/api/apply/close", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: id }) });
-      if (!r.ok) return;
+      closed = r.ok;
     } catch {
+      /* reported below */
+    }
+    if (generation.current !== gen) return; // another form was opened meanwhile
+    if (!closed) {
+      setError(tRef.current("La fenêtre n'a pas pu être fermée. Réessayez."));
       return;
     }
     // One slot is free again: drop the refusal, the next open can succeed.
