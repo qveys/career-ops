@@ -104,14 +104,23 @@ for (const noClobber of [false, true]) {
       // every directive and every source, case-folded (scheme names such as
       // FILE: are case-insensitive). A new directive or source must be a
       // deliberate change to this list, never a side effect.
-      const tags = [...setHtml.matchAll(/<meta\s+http-equiv="Content-Security-Policy"\s+content="([^"]*)"\s*>/gi)];
+      // Count every CSP tag whatever the order of its attributes, then read the
+      // one that is there.
+      const tags = [...setHtml.matchAll(/<meta\b[^>]*\bhttp-equiv\s*=\s*["']?content-security-policy["']?[^>]*>/gi)];
       assert.equal(tags.length, 1, 'the document carries exactly one CSP tag');
       assert.ok(tags[0].index < setHtml.indexOf('<img'), 'the CSP tag comes before any resource');
-      assert.equal(tags[0][1], RENDER_CSP, 'the tag carries RENDER_CSP unchanged');
-      const policy = Object.fromEntries(tags[0][1].split(';').map((part) => part.trim()).filter(Boolean).map((part) => {
+      const content = /\bcontent\s*=\s*"([^"]*)"/i.exec(tags[0][0])?.[1];
+      assert.equal(content, RENDER_CSP, 'the tag carries RENDER_CSP unchanged');
+      // A browser applies the first occurrence of a repeated directive and
+      // ignores the rest, so a repeat is refused here rather than folded into
+      // a map that would keep the last one.
+      const entries = content.split(';').map((part) => part.trim()).filter(Boolean).map((part) => {
         const [name, ...sources] = part.split(/\s+/);
         return [name.toLowerCase(), sources.map((source) => source.toLowerCase()).sort()];
-      }));
+      });
+      const names = entries.map(([name]) => name);
+      assert.deepEqual(names, [...new Set(names)], `no directive is repeated: ${names.join(', ')}`);
+      const policy = Object.fromEntries(entries);
       assert.deepEqual(policy, {
         'default-src': ["'none'"],
         'img-src': ['data:'],
