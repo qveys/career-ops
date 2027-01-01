@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { pathToFileURL, fileURLToPath } from 'node:url';
 import { ROOT, NODE } from './helpers.mjs';
 import { toolRequired } from './required-tools.mjs';
 import {
@@ -47,6 +47,7 @@ const profileOf = (dir) => join(dir, 'config', 'profile.yml');
 function workspaceEnv(dir) {
   return {
     ...process.env,
+    ORGO_BROWSER_MODULE: fileURLToPath(new URL('./ci-orgo-browser.mjs', import.meta.url)),
     CAREER_OPS_ROOT: dir,
     CAREER_OPS_TRACKER: join(dir, 'data', 'applications.md'),
   };

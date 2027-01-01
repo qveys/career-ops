@@ -18,6 +18,9 @@
 // run first: nothing is resolved or fetched.
 import { pass, fail, toolUnavailable } from './helpers.mjs';
 import { checkUrlLiveness, framesPosting, installLivenessRouteGuard, newLivenessPage } from '../liveness-browser.mjs';
+import { fileURLToPath } from 'node:url';
+
+process.env.ORGO_BROWSER_MODULE = fileURLToPath(new URL('./ci-orgo-browser.mjs', import.meta.url));
 
 console.log('\nliveness-browser — embedded ATS frames and shadow roots');
 

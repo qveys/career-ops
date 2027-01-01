@@ -19,9 +19,12 @@
 // which makes it run first: nothing is resolved or fetched.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { pass, fail, toolUnavailable, ROOT } from './helpers.mjs';
 import { classifyLiveness } from '../liveness-core.mjs';
 import { checkUrlLiveness, installLivenessRouteGuard, newLivenessPage } from '../liveness-browser.mjs';
+
+process.env.ORGO_BROWSER_MODULE = fileURLToPath(new URL('./ci-orgo-browser.mjs', import.meta.url));
 
 console.log('\nliveness — closed Public Appointments and NHS Jobs adverts');
 
