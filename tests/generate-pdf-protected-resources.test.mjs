@@ -53,7 +53,7 @@ test('protected rendering writes the browser-normalized HTML only to private scr
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('protected local images and styles retain browser base-URL semantics', {
+test('protected render never loads host files, whatever the base element says (Orgo policy)', {
   skip: process.platform === 'win32' && 'Protected writes require POSIX',
 }, async t => {
   let browser;
@@ -65,8 +65,9 @@ test('protected local images and styles retain browser base-URL semantics', {
   }
   const root = mkdtempSync(join(SANDBOX_DATA_ROOT, 'protected-resources-'));
   const inputDir = join(root, 'input');
-  // Inside the CV directory: pdfRequestAllowed() only lets assets under baseDir
-  // load, so a base that leaves it is refused whether or not it resolves.
+  // The Orgo browser cannot read host files and the render route aborts every
+  // request that is not data: or about:. The files below exist on disk and
+  // must still stay unloaded, for every base-element variant.
   const assets = join(inputDir, 'assets');
   const encodedAssets = join(inputDir, 'a&b');
   const resources = '<link rel="stylesheet" href="theme.css"><img id="photo" src="photo.svg"><p id="probe">CV</p>';
@@ -82,9 +83,8 @@ test('protected local images and styles retain browser base-URL semantics', {
     ['the first base is removed like the ordinary render', document('<base href="assets/"><base href="file:///missing/">'), inputDir, 'CSS1Compat'],
     ['absolute base resolves against the input directory', document(`<base href="${pathToFileURL(assets + '/').href}">`), inputDir, 'CSS1Compat'],
   ];
-  // Each directory looks different, so the loaded colour and image width show
-  // which directory the relative references resolved against. RENDER_CSP sets
-  // base-uri 'none', so a <base> element cannot show that through baseURI.
+  // Each directory holds a distinct stylesheet and image: had any of them
+  // loaded, its colour or width would show which directory was read.
   const looks = new Map([
     [inputDir, { color: 'rgb(0, 128, 0)', width: 1 }],
     [assets, { color: 'rgb(0, 0, 128)', width: 2 }],
@@ -126,13 +126,13 @@ test('protected local images and styles retain browser base-URL semantics', {
             async close() {}, // The suite owns this shared browser.
           }),
         });
-        const expected = looks.get(expectedDirectory);
-        assert.equal(observed.image, expected.width);
-        assert.equal(observed.color, expected.color);
+        assert.ok(looks.has(expectedDirectory));
+        assert.equal(observed.image, 0, 'the relative image is not loaded');
+        assert.equal(observed.color, 'rgb(0, 0, 0)', 'the relative stylesheet is not applied');
         assert.equal(observed.compatMode, compatMode);
         assert.equal(observed.scriptRan, false);
-        // The document itself stays in the private scratch directory.
-        assert.match(observed.base, /career-ops-render-[^/]+\/\.career-ops-render-[0-9a-f-]+\.html$/);
+        // The document is set in place, never navigated to a host file.
+        assert.equal(observed.base, 'about:blank');
         assert.equal(readFileSync(output).subarray(0, 5).toString(), '%PDF-');
       });
     }
@@ -307,7 +307,7 @@ test('protected styles rewrite CSS URL tokens only, with image-set() and xlink:h
   }
 });
 
-test('ordinary and protected renders resolve resources identically when the HTML has a base element', {
+test('ordinary and protected renders both leave host files unloaded when the HTML has a base element', {
   skip: process.platform === 'win32' && 'Protected writes require POSIX',
 }, async t => {
   let browser;
@@ -357,8 +357,8 @@ test('ordinary and protected renders resolve resources identically when the HTML
     };
     const ordinary = await observe(false, join(root, 'ordinary.pdf'));
     const protectedRun = await observe(true, join(root, 'protected.pdf'));
-    assert.deepEqual(protectedRun, ordinary, 'both paths resolve the base element the same way');
-    assert.deepEqual(protectedRun, { image: 1, color: 'rgb(0, 128, 0)' }, 'references resolve against the input HTML directory');
+    assert.deepEqual(protectedRun, ordinary, 'both paths treat the base element the same way');
+    assert.deepEqual(protectedRun, { image: 0, color: 'rgb(0, 0, 0)' }, 'no host file is loaded by either path');
   } finally {
     await browser.close();
     rmSync(root, { recursive: true, force: true });
