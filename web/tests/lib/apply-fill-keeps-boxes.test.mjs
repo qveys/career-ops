@@ -10,8 +10,10 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { register } from "node:module";
+import { delimiter, dirname, join } from "node:path";
 import { after, before, describe, test } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium } from "playwright-core";
 import { toolRequired } from "../../../tests/required-tools.mjs";
 import "../helpers/web-ts-alias-loader.mjs";
@@ -38,6 +40,22 @@ console.log(JSON.stringify(controls.map((c) => ({ n: c.n, skip: /search/i.test(c
 for (const file of ["claude", "claude.cjs"]) writeFileSync(join(bin, file), cli, { mode: 0o755 });
 writeFileSync(join(bin, "claude.ps1"), '& "node$exe" "$basedir/claude.cjs" $args\n');
 process.env.PATH = `${bin}${delimiter}${process.env.PATH}`;
+
+// openSession launches through lib/browser-launch.mjs (the Orgo bridge). Only that
+// import, from session.ts, is replaced by a stub that hands back the browser this
+// test sets in globalThis.__applyCareerPage; playwright-core stays the real one.
+const stubUrl = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "../fixtures/playwright-launch-stub.mjs")).href;
+register(
+  `data:text/javascript,${encodeURIComponent(`
+    export async function resolve(specifier, context, nextResolve) {
+      if (specifier.endsWith("/lib/browser-launch.mjs") && (context.parentURL || "").includes("/web/src/lib/apply/session")) {
+        return { url: ${JSON.stringify(stubUrl)}, shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    }
+  `)}`,
+  import.meta.url,
+);
 
 const { setHostResolver } = await import("../../../liveness-browser.mjs");
 const { openSession, closeSession, fillSession, finalizeDrivenSession, getSession, refusedDestination, restoreTags } = await import("../../src/lib/apply/session.ts");
@@ -69,7 +87,7 @@ describe("a fill puts each answer in the box it was given for", () => {
       unavailable = err instanceof Error ? err.message : String(err);
       return;
     }
-    globalThis.__coHeadedBrowser = {
+    globalThis.__applyCareerPage = async () => ({
       isConnected: () => true,
       close: async () => {},
       newContext: async (options) => {
@@ -93,13 +111,11 @@ describe("a fill puts each answer in the box it was given for", () => {
         };
         return context;
       },
-    };
+    });
   });
   after(async () => {
     restore?.();
-    clearTimeout(globalThis.__coIdleTimer);
-    globalThis.__coIdleTimer = undefined;
-    globalThis.__coHeadedBrowser = undefined;
+    globalThis.__applyCareerPage = undefined;
     await browser?.close();
     rmSync(root, { recursive: true, force: true });
   });

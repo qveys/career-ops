@@ -222,7 +222,9 @@ async function renderTwoPages(outputPath, opts) {
       launchBrowser: async () => ({
         async newPage() {
           return {
-            async goto(url) { html = readFileSync(new URL(url), 'utf-8'); },
+            async goto() {},
+            // The render sets the document in place: there is no file to read.
+            async setContent(content) { html = content; },
             async evaluate() {},
             async pdf() {
               return Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Count 2 >>\nendobj\n'

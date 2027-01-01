@@ -1,13 +1,16 @@
 /** Moving protected render scratch files must preserve local resource URLs. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium } from 'playwright';
 import { SANDBOX_DATA_ROOT } from './helpers.mjs';
+import { wrapBrowser } from './helpers/leak-probe-browser.mjs';
 import { toolRequired } from './required-tools.mjs';
-import { renderHtmlToPdf } from '../generate-pdf.mjs';
+import { renderHtmlToPdf, RENDER_CSP, injectRenderCsp } from '../generate-pdf.mjs';
 
 const PDF = Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n'
   + '2 0 obj\n<< /Type /Pages /Count 1 >>\nendobj\n%%EOF');
@@ -53,7 +56,296 @@ test('protected rendering writes the browser-normalized HTML only to private scr
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('protected local images and styles retain browser base-URL semantics', {
+// The two browser tests below show the result (nothing loads). This one pins
+// each guard on its own, so losing the route rule or the CSP alone is caught
+// even while the other guard still hides it from the rendered output.
+// Documents of three shapes: the CSP tag must be injected whatever the input
+// has (full document, <html> without <head>, bare fragment).
+// The shapes are also rendered with different options (baseDir, inputPath, none):
+// the guards must not depend on them.
+const GUARD_DOCUMENTS = [
+  ['full document', '<!doctype html><html><head></head><body><img src="photo.svg"><p>CV</p></body></html>', { baseDir: true }],
+  ['<html> without <head>, no baseDir', '<html><body><img src="photo.svg"><p>CV</p></body></html>', {}],
+  ['bare fragment', '<img src="photo.svg"><p>CV</p>', { baseDir: true }],
+  ['<head> opening with <meta charset> and <base>', '<!doctype html><html><head><meta charset="utf-8"><base href="https://example.com/"><title>CV</title></head><body><img src="photo.svg"><p>CV</p></body></html>', { baseDir: true }],
+  ['<head> carrying attributes, rendered from an input path', '<!doctype html><html lang="en"><head data-x="1" class="c"><title>CV</title></head><body><img src="photo.svg"><p>CV</p></body></html>', { inputPath: true }],
+];
+for (const noClobber of [false, true]) {
+  for (const [shape, document, withOptions] of GUARD_DOCUMENTS) {
+    test(`${noClobber ? 'protected' : 'ordinary'} render, ${shape}: the route refuses host files and the CSP allows data: only`, {
+      skip: process.platform === 'win32' && 'Protected writes require POSIX',
+    }, async () => {
+      const root = mkdtempSync(join(SANDBOX_DATA_ROOT, 'render-guards-'));
+      let routeHandler;
+      let routePattern;
+      let setHtml = '';
+      const events = [];
+      try {
+        await renderHtmlToPdf(document, join(root, 'cv.pdf'), {
+          workspaceRoot: root, ...(withOptions.baseDir ? { baseDir: root } : {}), ...(withOptions.inputPath ? { inputPath: join(root, 'cv-input.html') } : {}), noClobber, format: 'a4',
+          launchBrowser: async () => ({
+            async newContext() {
+              return {
+                async newPage() { return {
+                  async route(pattern, handler) { events.push('route'); routePattern = pattern; routeHandler = handler; },
+                  async evaluate(_callback, value) { return value ? value.html : undefined; },
+                  async setContent(html) { events.push('setContent'); setHtml = html; },
+                  async pdf() { return PDF; },
+                  async close() {},
+                }; },
+                async close() {},
+              };
+            },
+            async close() {},
+          }),
+        });
+        assert.equal(typeof routeHandler, 'function', 'the render installs a request route');
+        // Requests made while the document loads must already be covered.
+        assert.deepEqual(events.filter((event) => event === 'route' || event === 'setContent'), ['route', 'setContent'], 'the route is installed before the document is set');
+        assert.equal(routePattern, '**/*', 'the route covers every request, not a narrower pattern');
+        // Every request must end in exactly one action: a continue() that goes
+        // out before a later abort() has already sent the request.
+        // The same URL arrives as a navigation, a stylesheet, an image and so on:
+        // the decision must not depend on what the request is for.
+        const KINDS = [[true, 'document'], [false, 'stylesheet'], [false, 'image'], [false, 'font'], [false, 'script'], [false, 'fetch'], [false, 'other']];
+        const decide = (url, [navigation, type]) => {
+          const actions = [];
+          routeHandler({
+            request: () => ({ url: () => url, isNavigationRequest: () => navigation, resourceType: () => type, frame: () => ({}) }),
+            continue: () => { actions.push('continue'); },
+            abort: () => { actions.push('abort'); },
+          });
+          return actions;
+        };
+        for (const url of [
+          'file:///etc/passwd',
+          `file://${join(root, 'photo.svg')}`,
+          'FILE:///etc/passwd',
+          'http://169.254.169.254/latest/meta-data/',
+          'https://example.com/pixel.png',
+          'https://example.com/data:image/png;base64,AAAA', // data: inside an https URL
+          'filesystem:https://example.com/temporary/photo.png',
+          'blob:https://example.com/00000000-0000-0000-0000-000000000000',
+          'ftp://example.com/x',
+        ]) for (const kind of KINDS) assert.deepEqual(decide(url, kind), ['abort'], `${url} (${kind[1]}) is refused, once`);
+        for (const url of ['data:image/png;base64,AAAA', 'about:blank']) for (const kind of KINDS) assert.deepEqual(decide(url, kind), ['continue'], `${url} (${kind[1]}) is allowed, once`);
+        // The CSP is the second layer. Read the policy the browser is given, from
+        // the tag in the document passed to setContent, and compare it whole:
+        // every directive and every source, case-folded (scheme names such as
+        // FILE: are case-insensitive). A new directive or source must be a
+        // deliberate change to this list, never a side effect.
+        // Count every CSP tag whatever the order of its attributes, then read the
+        // one that is there.
+        const tags = [...setHtml.matchAll(/<meta\b[^>]*\bhttp-equiv\s*=\s*["']?content-security-policy["']?[^>]*>/gi)];
+        assert.equal(tags.length, 1, 'the document carries exactly one CSP tag');
+        assert.ok(tags[0].index < setHtml.indexOf('<img'), 'the CSP tag comes before any resource');
+        for (const earlier of ['<meta charset', '<base', '<title', '<link', '<style']) {
+          const at = setHtml.toLowerCase().indexOf(earlier);
+          assert.ok(at === -1 || tags[0].index < at, `the CSP tag comes before ${earlier}`);
+        }
+        const body = setHtml.search(/<body\b/i);
+        assert.ok(body === -1 || tags[0].index < body, 'the CSP tag is not inside <body>');
+        assert.ok(!/<!--(?:(?!-->)[\s\S])*Content-Security-Policy/i.test(setHtml.slice(0, tags[0].index + tags[0][0].length)), 'the CSP tag is not inside a comment');
+        const content = /\bcontent\s*=\s*"([^"]*)"/i.exec(tags[0][0])?.[1];
+        assert.equal(content, RENDER_CSP, 'the tag carries RENDER_CSP unchanged');
+        // A browser applies the first occurrence of a repeated directive and
+        // ignores the rest, so a repeat is refused here rather than folded into
+        // a map that would keep the last one.
+        const entries = content.split(';').map((part) => part.trim()).filter(Boolean).map((part) => {
+          const [name, ...sources] = part.split(/\s+/);
+          return [name.toLowerCase(), sources.map((source) => source.toLowerCase()).sort()];
+        });
+        const names = entries.map(([name]) => name);
+        assert.deepEqual(names, [...new Set(names)], `no directive is repeated: ${names.join(', ')}`);
+        assert.deepEqual(Object.fromEntries(entries), {
+          'default-src': ["'none'"],
+          'img-src': ['data:'],
+          'font-src': ['data:'],
+          'style-src': ["'unsafe-inline'", 'data:'],
+          'frame-src': ["'none'"],
+          'child-src': ["'none'"],
+          'object-src': ["'none'"],
+          'base-uri': ["'none'"],
+          'form-action': ["'none'"],
+        });
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+  }
+}
+
+// injectRenderCsp is called on its own, because the normal render reaches some of
+// its branches only after the print-CSS step has already added a <head>.
+test('injectRenderCsp puts exactly one CSP tag first, in every document shape', () => {
+  const tag = /<meta\b[^>]*\bhttp-equiv\s*=\s*["']?content-security-policy["']?[^>]*>/gi;
+  const shapes = {
+    'head': ['<html><head><title>CV</title></head><body>body</body></html>', '<title'],
+    'head with attributes': ['<html lang="en"><head data-x="1" class="c"><title>CV</title></head><body>body</body></html>', '<title'],
+    'upper case tags': ['<HTML><HEAD><TITLE>CV</TITLE></HEAD><BODY>body</BODY></HTML>', '<title'],
+    'doctype and head': ['<!doctype html><html><head><meta charset="utf-8"><base href="https://example.com/"></head><body>body</body></html>', '<meta charset'],
+    '<html> without <head>': ['<html><body>body</body></html>', '<body'],
+    '<html> with attributes, without <head>': ['<html lang="en" class="x"><body>body</body></html>', '<body'],
+    'doctype and <html> without <head>': ['<!doctype html><html><body>body</body></html>', '<body'],
+    'bare fragment': ['<p>body</p>', '<p'],
+    'plain text': ['body', 'body'],
+  };
+  for (const [name, [html, firstContent]] of Object.entries(shapes)) {
+    const out = injectRenderCsp(html);
+    const tags = [...out.matchAll(tag)];
+    assert.equal(tags.length, 1, `${name}: exactly one CSP tag`);
+    assert.ok(tags[0].index < out.toLowerCase().indexOf(firstContent), `${name}: the tag comes before ${firstContent}`);
+    assert.equal(/\bcontent\s*=\s*"([^"]*)"/i.exec(tags[0][0])?.[1], RENDER_CSP, `${name}: the tag carries RENDER_CSP`);
+    assert.ok(out.includes('body'), `${name}: the document content is kept`);
+  }
+});
+
+// End to end: a real Chromium renders a page whose every kind of subresource
+// points at a local HTTP server that counts what it receives. Whatever the
+// route or the CSP do internally, no request may reach that server. Each guard
+// is also tried alone (the other one neutralised), so losing one cannot hide
+// behind the other; a control run with both neutralised must reach the server,
+// otherwise the probe would prove nothing.
+// Playwright's page.route does not see a rel=prefetch request, so with the CSP
+// bypassed that one request is expected; the CSP (default-src 'none') is what
+// stops it, and the 'CSP only' regime below proves it does.
+const ROUTE_BLIND = ['prefetch.bin'];
+// (A meta refresh is left out on purpose: a blocked navigation replaces the page
+// with an error page and fails the render itself, it does not leak.)
+const LEAK_PATHS = ['sheet.css', 'import.css', 'font.woff2', 'bg.png', 'pic.svg', 'set.png', 'frame.html', 'object.svg',
+  'embed.svg', 'video.mp4', 'poster.png', 'audio.mp3', 'script.js', 'icon.png', 'prefetch.bin'];
+const leakDocuments = (origin) => {
+  const u = (name) => `${origin}/${name}`;
+  const head = `<link rel="stylesheet" href="${u('sheet.css')}"><style>@import url(${u('import.css')});`
+    + ` @font-face { font-family: leak; src: url(${u('font.woff2')}); } body { background: url(${u('bg.png')}); font-family: leak; }</style>`
+    + `<link rel="icon" href="${u('icon.png')}"><link rel="prefetch" href="${u('prefetch.bin')}">`
+;
+  const body = `<img src="${u('pic.svg')}"><img srcset="${u('set.png')} 1x"><iframe src="${u('frame.html')}"></iframe>`
+    + `<object data="${u('object.svg')}"></object><embed src="${u('embed.svg')}"><video src="${u('video.mp4')}" poster="${u('poster.png')}"></video>`
+    + `<audio src="${u('audio.mp3')}"></audio><script src="${u('script.js')}"></script><p>CV</p>`;
+  return [
+    ['full document, resources in <head>', `<!doctype html><html><head>${head}</head><body>${body}</body></html>`],
+    ['bare fragment', `<style>@import url(${u('import.css')});</style>${body}`],
+    ['<head> opening with <meta charset> and <base>', `<!doctype html><html><head><meta charset="utf-8"><base href="${origin}/">${head}</head><body>${body}</body></html>`],
+    ['<head> carrying attributes', `<!doctype html><html lang="en"><head data-x="1" class="c">${head}</head><body>${body}</body></html>`],
+  ];
+};
+const LEAK_REGIMES = [
+  // [name, context gets bypassCSP, page.route is a no-op, the probe must see requests]
+  ['both guards (production)', false, false, false],
+  ['route only (CSP bypassed)', true, false, false],
+  ['CSP only (route removed)', false, true, false],
+  ['control: neither guard', true, true, true],
+];
+for (const noClobber of [false, true]) {
+  for (const [regime, bypassCSP, dropRoute, expectLeak] of LEAK_REGIMES) {
+    test(`${noClobber ? 'protected' : 'ordinary'} render, ${regime}: ${expectLeak ? 'the probe sees requests' : 'no request reaches a local server'}`, {
+      skip: process.platform === 'win32' && 'Protected writes require POSIX',
+    }, async (t) => {
+      let browser;
+      try { browser = await chromium.launch({ headless: true }); }
+      catch (error) {
+        if (toolRequired('browser')) throw error;
+        t.skip(`Chromium unavailable: ${error.message.split('\n')[0]}`);
+        return;
+      }
+      const seen = [];
+      const server = createServer((req, res) => {
+        seen.push(req.url.split('?')[0].slice(1));
+        // A request the browser gives up on must not raise an unhandled error.
+        req.on('error', () => {});
+        res.on('error', () => {});
+        res.writeHead(200, { 'content-type': 'text/plain', 'access-control-allow-origin': '*' });
+        res.end('x');
+      });
+      server.on('connection', (socket) => socket.on('error', () => {}));
+      server.on('clientError', (_error, socket) => socket.destroy());
+      await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+      const origin = `http://127.0.0.1:${server.address().port}`;
+      const root = mkdtempSync(join(SANDBOX_DATA_ROOT, 'leak-probe-'));
+      let runs = 0;
+      const regime = { bypassCSP, dropRoute };
+      const outside = mkdtempSync(join(tmpdir(), 'leak-probe-outside-'));
+      const bridge = fileURLToPath(new URL('./helpers/leak-probe-orgo-bridge.mjs', import.meta.url));
+      // Every way into the renderer ends in the same renderInPage, so each one
+      // is rendered: options the render branches on, the launcher production
+      // code picks when none is injected, and the shared PDF browser.
+      const ROUTES = [
+        ['', {}, 'injected'],
+        [', with a report number', { reportNum: '7', kind: 'cover' }, 'injected'],
+        [', with an input path', { inputPath: join(root, 'cv-input.html') }, 'injected'],
+        [', with no workspaceRoot option', { workspaceRoot: null }, 'injected'],
+        [', with a baseDir outside the workspace', { baseDir: outside }, 'injected'],
+        [', through the default launcher', {}, 'bridge'],
+        // The shared painter is never used by a protected render (see renderHtmlToPdf).
+        ...(noClobber ? [] : [[', through the shared PDF browser', {}, 'shared']]),
+      ];
+      const docs = leakDocuments(origin);
+      // Every document shape through the plain route; every route on one full document.
+      const plan = [...docs.map((doc) => [doc, ROUTES[0]]), ...ROUTES.slice(1).map((route) => [docs[0], route])];
+      const saved = { regime: process.env.LEAK_PROBE_REGIME, module: process.env.ORGO_BROWSER_MODULE, shared: process.env.CAREER_OPS_PDF_SHARED, socket: process.env.CAREER_OPS_PDF_SOCKET, index: process.env.CAREER_OPS_PDF_INDEX, verify: process.env.CAREER_OPS_PDF_VERIFY };
+      const restoreEnv = () => {
+        for (const [key, value] of [['LEAK_PROBE_REGIME', saved.regime], ['ORGO_BROWSER_MODULE', saved.module], ['CAREER_OPS_PDF_SHARED', saved.shared], ['CAREER_OPS_PDF_SOCKET', saved.socket], ['CAREER_OPS_PDF_INDEX', saved.index], ['CAREER_OPS_PDF_VERIFY', saved.verify]]) {
+          if (value === undefined) delete process.env[key]; else process.env[key] = value;
+        }
+        delete globalThis.__leakProbeRegime;
+      };
+      try {
+        for (const [[shape, html], [suffix, extra, launch]] of plan) {
+          seen.length = 0;
+          runs += 1; // noClobber refuses to replace an existing PDF: one file per render
+          const options = { workspaceRoot: root, baseDir: root, noClobber, format: 'a4', ...extra };
+          if (options.workspaceRoot === null) delete options.workspaceRoot;
+          let painter;
+          try {
+            if (launch === 'injected') options.launchBrowser = async () => wrapBrowser(browser, regime);
+            if (launch === 'bridge') {
+              process.env.ORGO_BROWSER_MODULE = bridge;
+              globalThis.__leakProbeRegime = regime;
+            }
+            if (launch === 'shared') {
+              // The client starts the real painter process itself and hands it this
+              // environment: its launcher is the probe bridge, with the same regime.
+              const socketDir = realpathSync(mkdtempSync(join(tmpdir(), 'leak-probe-sock-')));
+              chmodSync(socketDir, 0o755);
+              painter = { dir: socketDir, socket: join(socketDir, 'pdf.sock') };
+              Object.assign(process.env, {
+                ORGO_BROWSER_MODULE: bridge, LEAK_PROBE_REGIME: JSON.stringify(regime),
+                CAREER_OPS_PDF_SHARED: '1', CAREER_OPS_PDF_SOCKET: painter.socket,
+                CAREER_OPS_PDF_INDEX: join(root, 'pdf-index.tsv'), CAREER_OPS_PDF_VERIFY: 'off',
+              });
+            }
+            await renderHtmlToPdf(html, join(root, `cv-${runs}.pdf`), options);
+          } finally {
+            restoreEnv();
+            if (painter) {
+              // Stop the painter this run started, found by its own pid file.
+              try { process.kill(Number(readFileSync(`${painter.socket}.pid`, 'utf8'))); } catch { /* already gone */ }
+              rmSync(painter.dir, { recursive: true, force: true });
+            }
+          }
+          const label = `${shape}${suffix}`;
+          if (expectLeak) {
+            assert.ok(seen.length >= 5, `${label}: with no guard the probe must see several requests, saw ${JSON.stringify(seen)}`);
+            for (const name of ['sheet.css', 'pic.svg']) assert.ok(seen.includes(name) || shape === 'bare fragment' && name === 'sheet.css', `${label}: the probe sees ${name}`);
+          } else {
+            const leaked = bypassCSP && !dropRoute ? seen.filter((name) => !ROUTE_BLIND.includes(name)) : seen;
+            assert.deepEqual(leaked, [], `${label}: requests reached the local server: ${JSON.stringify(seen)}`);
+          }
+        }
+      } finally {
+        await browser.close();
+        // Keep-alive connections from a leaking render would hold close() open.
+        server.closeAllConnections?.();
+        await new Promise((resolveClose) => server.close(resolveClose));
+        rmSync(root, { recursive: true, force: true });
+        rmSync(outside, { recursive: true, force: true });
+      }
+    });
+  }
+}
+
+test('protected render never loads host files, whatever the base element says (Orgo policy)', {
   skip: process.platform === 'win32' && 'Protected writes require POSIX',
 }, async t => {
   let browser;
@@ -65,8 +357,9 @@ test('protected local images and styles retain browser base-URL semantics', {
   }
   const root = mkdtempSync(join(SANDBOX_DATA_ROOT, 'protected-resources-'));
   const inputDir = join(root, 'input');
-  // Inside the CV directory: pdfRequestAllowed() only lets assets under baseDir
-  // load, so a base that leaves it is refused whether or not it resolves.
+  // The Orgo browser cannot read host files and the render route aborts every
+  // request that is not data: or about:. The files below exist on disk and
+  // must still stay unloaded, for every base-element variant.
   const assets = join(inputDir, 'assets');
   const encodedAssets = join(inputDir, 'a&b');
   const resources = '<link rel="stylesheet" href="theme.css"><img id="photo" src="photo.svg"><p id="probe">CV</p>';
@@ -82,9 +375,8 @@ test('protected local images and styles retain browser base-URL semantics', {
     ['the first base is removed like the ordinary render', document('<base href="assets/"><base href="file:///missing/">'), inputDir, 'CSS1Compat'],
     ['absolute base resolves against the input directory', document(`<base href="${pathToFileURL(assets + '/').href}">`), inputDir, 'CSS1Compat'],
   ];
-  // Each directory looks different, so the loaded colour and image width show
-  // which directory the relative references resolved against. RENDER_CSP sets
-  // base-uri 'none', so a <base> element cannot show that through baseURI.
+  // Each directory holds a distinct stylesheet and image: had any of them
+  // loaded, its colour or width would show which directory was read.
   const looks = new Map([
     [inputDir, { color: 'rgb(0, 128, 0)', width: 1 }],
     [assets, { color: 'rgb(0, 0, 128)', width: 2 }],
@@ -126,13 +418,13 @@ test('protected local images and styles retain browser base-URL semantics', {
             async close() {}, // The suite owns this shared browser.
           }),
         });
-        const expected = looks.get(expectedDirectory);
-        assert.equal(observed.image, expected.width);
-        assert.equal(observed.color, expected.color);
+        assert.ok(looks.has(expectedDirectory));
+        assert.equal(observed.image, 0, 'the relative image is not loaded');
+        assert.equal(observed.color, 'rgb(0, 0, 0)', 'the relative stylesheet is not applied');
         assert.equal(observed.compatMode, compatMode);
         assert.equal(observed.scriptRan, false);
-        // The document itself stays in the private scratch directory.
-        assert.match(observed.base, /career-ops-render-[^/]+\/\.career-ops-render-[0-9a-f-]+\.html$/);
+        // The document is set in place, never navigated to a host file.
+        assert.equal(observed.base, 'about:blank');
         assert.equal(readFileSync(output).subarray(0, 5).toString(), '%PDF-');
       });
     }
@@ -307,7 +599,7 @@ test('protected styles rewrite CSS URL tokens only, with image-set() and xlink:h
   }
 });
 
-test('ordinary and protected renders resolve resources identically when the HTML has a base element', {
+test('ordinary and protected renders both leave host files unloaded when the HTML has a base element', {
   skip: process.platform === 'win32' && 'Protected writes require POSIX',
 }, async t => {
   let browser;
@@ -357,8 +649,8 @@ test('ordinary and protected renders resolve resources identically when the HTML
     };
     const ordinary = await observe(false, join(root, 'ordinary.pdf'));
     const protectedRun = await observe(true, join(root, 'protected.pdf'));
-    assert.deepEqual(protectedRun, ordinary, 'both paths resolve the base element the same way');
-    assert.deepEqual(protectedRun, { image: 1, color: 'rgb(0, 128, 0)' }, 'references resolve against the input HTML directory');
+    assert.deepEqual(protectedRun, ordinary, 'both paths treat the base element the same way');
+    assert.deepEqual(protectedRun, { image: 0, color: 'rgb(0, 0, 0)' }, 'no host file is loaded by either path');
   } finally {
     await browser.close();
     rmSync(root, { recursive: true, force: true });

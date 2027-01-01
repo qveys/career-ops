@@ -193,7 +193,7 @@ ${(tool.preload?.(tool.urls) ?? '').replace("from 'playwright'", `from ${JSON.st
   for (const key of Object.keys(env)) if (/^CAREER_OPS_|^GEMINI_API_KEY$/.test(key)) delete env[key];
   const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, ...what], {
     cwd: dir, encoding: 'utf8', timeout: 60_000, input: tool.input?.(tool.urls) ?? '',
-    env: { ...env, CAREER_OPS_ROOT: dir, CAREER_OPS_PORTALS: join(dir, 'portals.yml'), CAREER_OPS_PROFILE: join(dir, 'config', 'profile.yml') },
+    env: { ...env, ORGO_BROWSER_MODULE: fileURLToPath(new URL('./ci-orgo-browser.mjs', import.meta.url)), CAREER_OPS_ROOT: dir, CAREER_OPS_PORTALS: join(dir, 'portals.yml'), CAREER_OPS_PROFILE: join(dir, 'config', 'profile.yml') },
   });
   return { result, data: (name) => readFileSync(join(dir, 'data', name), 'utf8') };
 }
