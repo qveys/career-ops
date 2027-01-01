@@ -494,7 +494,9 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
 
   const closeBusySession = useCallback(async (id: string) => {
     const gen = generation.current;
-    const closed = await closeSession(id);
+    const closing = closeSession(id);
+    pendingClose.current = closing; // an open started meanwhile waits for it
+    const closed = await closing;
     if (generation.current !== gen) return; // another form was opened meanwhile
     if (!closed) {
       setError(tRef.current("La fenêtre n'a pas pu être fermée. Réessayez."));
