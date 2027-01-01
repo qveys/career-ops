@@ -13,6 +13,7 @@ export class ApplyScopeError extends Error {
 }
 
 const LAUNCH_KEYS = new Set(['headless', 'visible', 'purpose', 'profile', 'ttlS', 'timeout']);
+const MAX_TIMER_MS = 2_147_483_647;
 
 function realOrLexical(p) {
   try {
@@ -71,7 +72,7 @@ export function freshLaunchOptions(requested = {}) {
   if (requested.ttlS !== undefined && !(Number.isInteger(requested.ttlS) && requested.ttlS > 0 && requested.ttlS <= 3600)) {
     throw new ApplyScopeError('Apply refused out-of-range Orgo ttlS (1..3600).');
   }
-  if (requested.timeout !== undefined && (typeof requested.timeout !== 'number' || !Number.isFinite(requested.timeout) || requested.timeout < 0)) {
+  if (requested.timeout !== undefined && (typeof requested.timeout !== 'number' || !Number.isFinite(requested.timeout) || requested.timeout < 0 || requested.timeout > MAX_TIMER_MS)) {
     throw new ApplyScopeError('Apply refused out-of-range browser launch timeout.');
   }
   // Apply forms open on hermes-desktop via Orgo. Local chromium.launch / CDP attach are refused.
@@ -129,21 +130,29 @@ function printUsage() {
 
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
+  const badUsage = (msg) => {
+    if (msg) console.error(msg);
+    console.error('Usage: node apply-scope.mjs <root|check-path|launch-options>');
+    process.exit(2);
+  };
   if (args.includes('--help') || args.includes('-h')) {
+    if (args.length !== 1) badUsage('unexpected argument with --help');
     printUsage();
     process.exit(0);
   }
   const [cmd, arg] = args;
   try {
     if (cmd === 'root') {
+      if (args.length !== 1) badUsage('root takes no extra arguments');
       for (const root of allowedRoots()) console.log(root);
     } else if (cmd === 'check-path') {
+      if (args.length !== 2) badUsage('check-path requires a single path argument');
       console.log(insideAnyRoot(arg));
     } else if (cmd === 'launch-options') {
+      if (args.length !== 1) badUsage('launch-options takes no extra arguments');
       console.log(JSON.stringify(defaultLaunchOptions()));
     } else {
-      console.error('Usage: node apply-scope.mjs <root|check-path|launch-options>');
-      process.exit(2);
+      badUsage();
     }
   } catch (e) {
     console.error(e instanceof Error ? e.message : String(e));
