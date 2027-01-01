@@ -58,13 +58,15 @@ test('protected rendering writes the browser-normalized HTML only to private scr
 // even while the other guard still hides it from the rendered output.
 // Documents of three shapes: the CSP tag must be injected whatever the input
 // has (full document, <html> without <head>, bare fragment).
+// The <html> shape is also rendered without a baseDir option: the guards must
+// not depend on it.
 const GUARD_DOCUMENTS = [
-  ['full document', '<!doctype html><html><head></head><body><img src="photo.svg"><p>CV</p></body></html>'],
-  ['<html> without <head>', '<html><body><img src="photo.svg"><p>CV</p></body></html>'],
-  ['bare fragment', '<img src="photo.svg"><p>CV</p>'],
+  ['full document', '<!doctype html><html><head></head><body><img src="photo.svg"><p>CV</p></body></html>', true],
+  ['<html> without <head>, no baseDir', '<html><body><img src="photo.svg"><p>CV</p></body></html>', false],
+  ['bare fragment', '<img src="photo.svg"><p>CV</p>', true],
 ];
 for (const noClobber of [false, true]) {
-  for (const [shape, document] of GUARD_DOCUMENTS) {
+  for (const [shape, document, withBaseDir] of GUARD_DOCUMENTS) {
     test(`${noClobber ? 'protected' : 'ordinary'} render, ${shape}: the route refuses host files and the CSP allows data: only`, {
       skip: process.platform === 'win32' && 'Protected writes require POSIX',
     }, async () => {
@@ -72,16 +74,17 @@ for (const noClobber of [false, true]) {
       let routeHandler;
       let routePattern;
       let setHtml = '';
+      const events = [];
       try {
         await renderHtmlToPdf(document, join(root, 'cv.pdf'), {
-          workspaceRoot: root, baseDir: root, noClobber, format: 'a4',
+          workspaceRoot: root, ...(withBaseDir ? { baseDir: root } : {}), noClobber, format: 'a4',
           launchBrowser: async () => ({
             async newContext() {
               return {
                 async newPage() { return {
-                  async route(pattern, handler) { routePattern = pattern; routeHandler = handler; },
+                  async route(pattern, handler) { events.push('route'); routePattern = pattern; routeHandler = handler; },
                   async evaluate(_callback, value) { return value ? value.html : undefined; },
-                  async setContent(html) { setHtml = html; },
+                  async setContent(html) { events.push('setContent'); setHtml = html; },
                   async pdf() { return PDF; },
                   async close() {},
                 }; },
@@ -92,12 +95,21 @@ for (const noClobber of [false, true]) {
           }),
         });
         assert.equal(typeof routeHandler, 'function', 'the render installs a request route');
+        // Requests made while the document loads must already be covered.
+        assert.deepEqual(events.filter((event) => event === 'route' || event === 'setContent'), ['route', 'setContent'], 'the route is installed before the document is set');
         assert.equal(routePattern, '**/*', 'the route covers every request, not a narrower pattern');
         // Every request must end in exactly one action: a continue() that goes
         // out before a later abort() has already sent the request.
-        const decide = (url) => {
+        // The same URL arrives as a navigation, a stylesheet, an image and so on:
+        // the decision must not depend on what the request is for.
+        const KINDS = [[true, 'document'], [false, 'stylesheet'], [false, 'image'], [false, 'font'], [false, 'script'], [false, 'fetch'], [false, 'other']];
+        const decide = (url, [navigation, type]) => {
           const actions = [];
-          routeHandler({ request: () => ({ url: () => url }), continue: () => { actions.push('continue'); }, abort: () => { actions.push('abort'); } });
+          routeHandler({
+            request: () => ({ url: () => url, isNavigationRequest: () => navigation, resourceType: () => type, frame: () => ({}) }),
+            continue: () => { actions.push('continue'); },
+            abort: () => { actions.push('abort'); },
+          });
           return actions;
         };
         for (const url of [
@@ -110,8 +122,8 @@ for (const noClobber of [false, true]) {
           'filesystem:https://example.com/temporary/photo.png',
           'blob:https://example.com/00000000-0000-0000-0000-000000000000',
           'ftp://example.com/x',
-        ]) assert.deepEqual(decide(url), ['abort'], `${url} is refused, once`);
-        for (const url of ['data:image/png;base64,AAAA', 'about:blank']) assert.deepEqual(decide(url), ['continue'], `${url} is allowed, once`);
+        ]) for (const kind of KINDS) assert.deepEqual(decide(url, kind), ['abort'], `${url} (${kind[1]}) is refused, once`);
+        for (const url of ['data:image/png;base64,AAAA', 'about:blank']) for (const kind of KINDS) assert.deepEqual(decide(url, kind), ['continue'], `${url} (${kind[1]}) is allowed, once`);
         // The CSP is the second layer. Read the policy the browser is given, from
         // the tag in the document passed to setContent, and compare it whole:
         // every directive and every source, case-folded (scheme names such as
