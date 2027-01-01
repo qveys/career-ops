@@ -62,6 +62,7 @@ for (const noClobber of [false, true]) {
   }, async () => {
     const root = mkdtempSync(join(SANDBOX_DATA_ROOT, 'render-guards-'));
     let routeHandler;
+    let routePattern;
     let setHtml = '';
     try {
       await renderHtmlToPdf('<!doctype html><html><head></head><body><img src="photo.svg"><p>CV</p></body></html>', join(root, 'cv.pdf'), {
@@ -70,7 +71,7 @@ for (const noClobber of [false, true]) {
           async newContext() {
             return {
               async newPage() { return {
-                async route(_pattern, handler) { routeHandler = handler; },
+                async route(pattern, handler) { routePattern = pattern; routeHandler = handler; },
                 async evaluate(_callback, value) { return value ? value.html : undefined; },
                 async setContent(html) { setHtml = html; },
                 async pdf() { return PDF; },
@@ -83,6 +84,7 @@ for (const noClobber of [false, true]) {
         }),
       });
       assert.equal(typeof routeHandler, 'function', 'the render installs a request route');
+      assert.equal(routePattern, '**/*', 'the route covers every request, not a narrower pattern');
       const decide = (url) => {
         let verdict;
         routeHandler({ request: () => ({ url: () => url }), continue: () => { verdict = 'continue'; }, abort: () => { verdict = 'abort'; } });
@@ -97,15 +99,30 @@ for (const noClobber of [false, true]) {
         'ftp://example.com/x',
       ]) assert.equal(decide(url), 'abort', `${url} is refused`);
       for (const url of ['data:image/png;base64,AAAA', 'about:blank']) assert.equal(decide(url), 'continue', `${url} is allowed`);
-      // The CSP is the second layer: it must name data: only, never a host scheme.
-      assert.ok(setHtml.includes(RENDER_CSP), 'the document carries RENDER_CSP');
-      assert.match(RENDER_CSP, /default-src 'none'/);
-      for (const directive of ['img-src', 'font-src', 'style-src']) {
-        const value = RENDER_CSP.split(';').map((part) => part.trim()).find((part) => part.startsWith(`${directive} `));
-        assert.ok(value, `${directive} is set`);
-        assert.ok(/\bdata:/.test(value), `${directive} allows data:`);
-        assert.ok(!/\b(file|https?|blob|filesystem):|\*/.test(value), `${directive} allows no host, network or wildcard source: ${value}`);
-      }
+      // The CSP is the second layer. Read the policy the browser is given, from
+      // the tag in the document passed to setContent, and compare it whole:
+      // every directive and every source, case-folded (scheme names such as
+      // FILE: are case-insensitive). A new directive or source must be a
+      // deliberate change to this list, never a side effect.
+      const tags = [...setHtml.matchAll(/<meta\s+http-equiv="Content-Security-Policy"\s+content="([^"]*)"\s*>/gi)];
+      assert.equal(tags.length, 1, 'the document carries exactly one CSP tag');
+      assert.ok(tags[0].index < setHtml.indexOf('<img'), 'the CSP tag comes before any resource');
+      assert.equal(tags[0][1], RENDER_CSP, 'the tag carries RENDER_CSP unchanged');
+      const policy = Object.fromEntries(tags[0][1].split(';').map((part) => part.trim()).filter(Boolean).map((part) => {
+        const [name, ...sources] = part.split(/\s+/);
+        return [name.toLowerCase(), sources.map((source) => source.toLowerCase()).sort()];
+      }));
+      assert.deepEqual(policy, {
+        'default-src': ["'none'"],
+        'img-src': ['data:'],
+        'font-src': ['data:'],
+        'style-src': ["'unsafe-inline'", 'data:'],
+        'frame-src': ["'none'"],
+        'child-src': ["'none'"],
+        'object-src': ["'none'"],
+        'base-uri': ["'none'"],
+        'form-action': ["'none'"],
+      });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
