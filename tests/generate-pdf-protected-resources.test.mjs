@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium } from 'playwright';
 import { SANDBOX_DATA_ROOT } from './helpers.mjs';
 import { toolRequired } from './required-tools.mjs';
-import { renderHtmlToPdf } from '../generate-pdf.mjs';
+import { renderHtmlToPdf, RENDER_CSP } from '../generate-pdf.mjs';
 
 const PDF = Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n'
   + '2 0 obj\n<< /Type /Pages /Count 1 >>\nendobj\n%%EOF');
@@ -52,6 +52,65 @@ test('protected rendering writes the browser-normalized HTML only to private scr
     assert.deepEqual(readdirSync(root).filter((name) => name.startsWith('.career-ops-')), []);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+// The two browser tests below show the result (nothing loads). This one pins
+// each guard on its own, so losing the route rule or the CSP alone is caught
+// even while the other guard still hides it from the rendered output.
+for (const noClobber of [false, true]) {
+  test(`${noClobber ? 'protected' : 'ordinary'} render: the route refuses host files and the CSP allows data: only`, {
+    skip: process.platform === 'win32' && 'Protected writes require POSIX',
+  }, async () => {
+    const root = mkdtempSync(join(SANDBOX_DATA_ROOT, 'render-guards-'));
+    let routeHandler;
+    let setHtml = '';
+    try {
+      await renderHtmlToPdf('<!doctype html><html><head></head><body><img src="photo.svg"><p>CV</p></body></html>', join(root, 'cv.pdf'), {
+        workspaceRoot: root, baseDir: root, noClobber, format: 'a4',
+        launchBrowser: async () => ({
+          async newContext() {
+            return {
+              async newPage() { return {
+                async route(_pattern, handler) { routeHandler = handler; },
+                async evaluate(_callback, value) { return value ? value.html : undefined; },
+                async setContent(html) { setHtml = html; },
+                async pdf() { return PDF; },
+                async close() {},
+              }; },
+              async close() {},
+            };
+          },
+          async close() {},
+        }),
+      });
+      assert.equal(typeof routeHandler, 'function', 'the render installs a request route');
+      const decide = (url) => {
+        let verdict;
+        routeHandler({ request: () => ({ url: () => url }), continue: () => { verdict = 'continue'; }, abort: () => { verdict = 'abort'; } });
+        return verdict;
+      };
+      for (const url of [
+        'file:///etc/passwd',
+        `file://${join(root, 'photo.svg')}`,
+        'FILE:///etc/passwd',
+        'http://169.254.169.254/latest/meta-data/',
+        'https://example.com/pixel.png',
+        'ftp://example.com/x',
+      ]) assert.equal(decide(url), 'abort', `${url} is refused`);
+      for (const url of ['data:image/png;base64,AAAA', 'about:blank']) assert.equal(decide(url), 'continue', `${url} is allowed`);
+      // The CSP is the second layer: it must name data: only, never a host scheme.
+      assert.ok(setHtml.includes(RENDER_CSP), 'the document carries RENDER_CSP');
+      assert.match(RENDER_CSP, /default-src 'none'/);
+      for (const directive of ['img-src', 'font-src', 'style-src']) {
+        const value = RENDER_CSP.split(';').map((part) => part.trim()).find((part) => part.startsWith(`${directive} `));
+        assert.ok(value, `${directive} is set`);
+        assert.ok(/\bdata:/.test(value), `${directive} allows data:`);
+        assert.ok(!/\b(file|https?|blob|filesystem):|\*/.test(value), `${directive} allows no host, network or wildcard source: ${value}`);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
 
 test('protected render never loads host files, whatever the base element says (Orgo policy)', {
   skip: process.platform === 'win32' && 'Protected writes require POSIX',

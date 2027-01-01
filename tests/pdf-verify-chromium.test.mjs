@@ -125,7 +125,8 @@ test('real Chromium: a local render after the painter refused is checked as stri
   const saved = Object.fromEntries(['ORGO_BROWSER_MODULE', 'CAREER_OPS_PDF_SHARED', 'CAREER_OPS_PDF_SOCKET', 'CAREER_OPS_PDF_INDEX', 'CAREER_OPS_PDF_VERIFY'].map((key) => [key, process.env[key]]));
   Object.assign(process.env, { ORGO_BROWSER_MODULE: fileURLToPath(new URL('./ci-orgo-browser.mjs', import.meta.url)), CAREER_OPS_PDF_SHARED: '1', CAREER_OPS_PDF_SOCKET: socketPath, CAREER_OPS_PDF_INDEX: index, CAREER_OPS_PDF_VERIFY: 'require' });
   const asked = [];
-  const server = await startPdfServer({
+  let server;
+  const startServer = () => startPdfServer({
     socketPath,
     launchBrowser: async () => ({ async close() {} }),
     render: async (_browser, _html, _outputPath, opts) => {
@@ -134,6 +135,7 @@ test('real Chromium: a local render after the painter refused is checked as stri
     },
   });
   try {
+    server = await startServer();
     const render = (html) => renderHtmlToPdf(html, out, { workspaceRoot: dir, styleTokens: {}, kind: 'cv', verifyPdf: 'off' });
     await assert.rejects(render(SHAPES_CV), /PDF verification failed/);
     assert.equal(existsSync(out), false);
@@ -145,7 +147,7 @@ test('real Chromium: a local render after the painter refused is checked as stri
     for (const [key, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }
-    await server.close();
+    await server?.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
