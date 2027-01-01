@@ -483,13 +483,11 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
     } catch {
       return;
     }
-    const remaining = busySessions.filter((s) => s.id !== id);
-    setBusySessions(remaining);
-    if (!remaining.length) {
-      setError("");
-      setStatus("idle");
-    }
-  }, [busySessions]);
+    // One slot is free again: drop the refusal, the next open can succeed.
+    setBusySessions([]);
+    setError("");
+    setStatus("idle");
+  }, []);
 
   const reset = useCallback(() => {
     // Invalidate anything still in flight before clearing state, so a response

@@ -179,8 +179,36 @@ type Session = { id: string; url: string; title: string; fields: ApplyField[]; b
 declare global {
   // eslint-disable-next-line no-var
   var __coApplySessions: Map<string, Session> | undefined;
+  // eslint-disable-next-line no-var
+  var __coApplyClosedAt: number | undefined;
 }
 const SESSIONS: Map<string, Session> = (globalThis.__coApplySessions ??= new Map());
+
+/** Orgo frees a browser slot only once Chrome has fully stopped, a few seconds
+ *  after close() returns. A launch refused in that window is retried. */
+const SLOT_RELEASE_MS = 15_000;
+const SLOT_RETRY_MS = 500;
+
+/** Shared through globalThis, like SESSIONS: the close and open routes may load
+ *  separate copies of this module. */
+function markBrowserClosed(): void {
+  globalThis.__coApplyClosedAt = Date.now();
+}
+
+/** Retry a launch refused as busy, only while a browser closed here may still
+ *  be stopping. With no recent close the slots are really taken: fail at once. */
+async function launchWhenSlotFrees<B>(launch: () => Promise<B>): Promise<B> {
+  for (;;) {
+    try {
+      return await launch();
+    } catch (err) {
+      const closedAt = globalThis.__coApplyClosedAt;
+      const busy = (err as { code?: unknown })?.code === "session_busy";
+      if (!busy || closedAt === undefined || Date.now() - closedAt >= SLOT_RELEASE_MS) throw err;
+      await new Promise((resolve) => setTimeout(resolve, SLOT_RETRY_MS));
+    }
+  }
+}
 
 /** The Orgo bridge closes the browser `ttlS` seconds after launch; the apply
  *  launch sets ttlS: 3600. Sessions live exactly that long and are pruned at
@@ -193,7 +221,7 @@ function launchErrorMessage(err: unknown): string {
   const code = (err as { code?: unknown })?.code;
   const detail = (err as Error)?.message || String(err);
   if (code === "session_busy") {
-    return "Orgo already has 2 browser sessions open (the maximum, PDF renders included). Close an application or a PDF, then try again.";
+    return "Deux fenêtres Orgo sont déjà ouvertes (le maximum, PDF compris). Fermez une candidature ou attendez la fin du PDF, puis réessayez.";
   }
   if (code === "desktop_stopped") {
     return "The Orgo desktop is stopped. Start it, then try again.";
@@ -206,7 +234,7 @@ function launchErrorMessage(err: unknown): string {
 
 /** Each application gets its own Orgo browser: the next one must not inherit
  *  the time left on a previous application's browser. */
-async function launchHeadedBrowser(): Promise<Browser> {
+async function launchHeadedBrowser(): Promise<{ browser: Browser; launchedAt: number }> {
   const { HEADED_APPLY_LAUNCH } = await applyLaunch();
   // Prefer the checkout's shared Orgo launcher; fall back to resolving from apply-scope's sibling.
   let launchCareerOpsBrowser: (options?: ApplyLaunch) => Promise<Browser>;
@@ -223,11 +251,16 @@ async function launchHeadedBrowser(): Promise<Browser> {
     ({ launchCareerOpsBrowser } = browserLaunchMod);
   }
   try {
-    return await launchCareerOpsBrowser({
-      ...HEADED_APPLY_LAUNCH,
-      purpose: HEADED_APPLY_LAUNCH.purpose || "public-navigation",
-      visible: HEADED_APPLY_LAUNCH.visible ?? true,
-      headless: HEADED_APPLY_LAUNCH.headless ?? false,
+    return await launchWhenSlotFrees(async () => {
+      // Taken before each attempt: Orgo's own countdown starts during the launch.
+      const launchedAt = Date.now();
+      const browser = await launchCareerOpsBrowser({
+        ...HEADED_APPLY_LAUNCH,
+        purpose: HEADED_APPLY_LAUNCH.purpose || "public-navigation",
+        visible: HEADED_APPLY_LAUNCH.visible ?? true,
+        headless: HEADED_APPLY_LAUNCH.headless ?? false,
+      });
+      return { browser, launchedAt };
     });
   } catch (err) {
     const wrapped = new Error(launchErrorMessage(err)) as Error & { code?: string };
@@ -293,9 +326,8 @@ export async function openSession(url: string, cliId?: string, forceAgent?: bool
   // never reaches Playwright at all.
   await assertSafeApplyUrl(url);
   prune();
-  const openedAt = Date.now();
+  const { browser, launchedAt: openedAt } = await launchHeadedBrowser();
   const expiresAt = openedAt + SESSION_TTL_MS;
-  const browser = await launchHeadedBrowser();
   let context: BrowserContext | undefined;
   let browserClosed = false;
   /** One browser per application: closing the session closes its window. */
@@ -304,6 +336,7 @@ export async function openSession(url: string, cliId?: string, forceAgent?: bool
     browserClosed = true;
     if (context) await context.close().catch(() => {});
     await browser.close().catch(() => {});
+    markBrowserClosed();
   };
   try {
     context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
@@ -606,8 +639,11 @@ export async function closeSession(id: string): Promise<void> {
   const s = SESSIONS.get(id);
   SESSIONS.delete(id);
   if (!s) return;
+  // Marked on both sides: a launch may start while Chrome is still closing.
+  markBrowserClosed();
   await s.context.close().catch(() => {});
   await s.browser?.close().catch(() => {});
+  markBrowserClosed();
 }
 
 export type FillStep = { fieldId: string; label: string; ok: boolean; thumb?: string };
